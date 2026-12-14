@@ -864,6 +864,9 @@
             if(navigator.clipboard)return navigator.clipboard.writeText(text).then(()=>toast("Coordinates copied"),()=>toast(text));
             return toast(text);
         }
+        case "issue-report":
+            $(".issue-menu").open=false;
+            return window.moquiIssueReport.postMessage("open");
         case "account":return openAccount();
         case "mic":return listen().catch(()=>{stopVoice();toast("Voice input unavailable.");});
         case "gps":return destination?routeGPS():locate();
@@ -890,13 +893,15 @@
     function openAccount(){
         stopGuide();
         field.hidden=true;
-        if(!document.getElementById("field-back")){
+        const existing=document.getElementById("field-back");
+        if(existing)existing.hidden=false;
+        else {
             const back=document.createElement("button");
             back.id="field-back";back.textContent="‹ Offline map";
             back.style.cssText="position:fixed;bottom:12px;left:12px;z-index:2000;border:0;border-radius:22px;background:#124e4a;color:white;padding:12px";
-            back.onclick=()=>{field.hidden=false;render();};
+            back.onclick=()=>{back.hidden=true;field.hidden=false;if(data)render();};
             document.body.append(back);
-            const js=document.createElement("script");js.src="/shell/js/shell.js";document.body.append(js);
+            window.moquiLoadAccount();
         }
     }
     function expandResults(open){
@@ -1329,7 +1334,9 @@
             item.box=[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)];
         }
         field.innerHTML='<canvas aria-label="Street map of central Florence"></canvas><div class="top"><form>'+icon("search")+
-            '<input aria-label="Search Florence" type="search" placeholder="Search Florence" autocomplete="off">'+button("mic","mic","Voice search","",false)+'</form>'+
+            '<input aria-label="Search Florence" type="search" placeholder="Search Florence" autocomplete="off">'+button("mic","mic","Voice search","",false)+
+            (window.moquiIssueReport?.postMessage?'<details class="issue-menu"><summary aria-label="More options">⋮</summary>'+
+             button("issue-report","feedback","Report an issue")+'</details>':'')+'</form>'+
             '<div class="chips">'+button("data","offline_pin","Maps")+button("find-Trails","hiking","Trails")+button("find-Coffee","local_cafe","Coffee")+button("find-Restaurant","restaurant","Restaurants")+button("find-Hot springs","hot_tub","Hot springs")+button("find-Museum","museum","Museums")+'</div></div>'+
             button("near-center","refresh","Search this area","area-refresh")+
             '<aside class="rail">'+button("gps","my_location","Locate","round",false)+button("plus","add","Zoom in","round",false)+button("minus","remove","Zoom out","round",false)+button("home","center_focus_strong","Reset","round",false)+'</aside>'+
@@ -1339,7 +1346,11 @@
         $("input").placeholder="Search places, addresses or maps";
         $("input").setAttribute("aria-label","Search places, addresses or maps");
         if(data.region)$(".credit").textContent="© OpenStreetMap contributors · Overture · Maps";
-        field.onclick=e=>{const b=e.target.closest("[data-act]");if(b)action(b.dataset.act);};
+        field.onclick=e=>{
+            const menu=$(".issue-menu");
+            if(menu && !menu.contains(e.target))menu.open=false;
+            const b=e.target.closest("[data-act]");if(b)action(b.dataset.act);
+        };
         $("form").onsubmit=e=>{e.preventDefault();stopVoice();$("input").blur();search($("input").value);};
         $("input").oninput=e=>{locationRequest++;stopVoice();if(e.target.value.trim().length>=2)search(e.target.value,false); else explore();};
         resultsSheet();gestures($("canvas"));explore();return true;
