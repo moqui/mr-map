@@ -18,7 +18,7 @@ Places
 Overture, BrightQuery, Meta, Microsoft, Uberall, PinMeTo, OpenTravel and DAC under CDLA Permissive 2.0.
 AllThePlaces under CC0 1.0.
 Foursquare under Apache 2.0.
-Names, categories and projected locations only. Duplicate listings were combined.
+Starter businesses include names, categories, street addresses and rounded coordinates. Overture Places 2026-11-18.0.
 
 	  Community Data License Agreement – Permissive – Version 2.0
  This is the Community Data License Agreement – Permissive, Version 2.0 (the “agreement”). Data Provider(s) and Data Recipient(s) agree as follows:
@@ -240,3 +240,25 @@ Names, categories and projected locations only. Duplicate listings were combined
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+Offline location overview
+Made with Natural Earth. Public domain, version 5.1.2.
+https://www.naturalearthdata.com/
+US place centers from the U.S. Census Bureau, 2024 Gazetteer Files.
+https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.2024.html
+
+Thermal spring index
+GeoNames https://download.geonames.org/export/dump/ (CC BY 4.0 https://creativecommons.org/licenses/by/4.0/).
+Filtered thermal features and spring names, shortened fields and combined records.
+NOAA NCEI, Thermal Springs List for the United States (1980), archived at https://data.caltech.edu/records/421cf-rah98
+Locations are approximate. A listing does not establish current conditions or public access.
+
+Additional thermal place records from Overture Places 2026-11-18.0 under the Places licenses above.
+Tile selection uses OpenStreetMap contributors via Draw on a Map, ODbL 1.0.
+https://drawonamap.com/datasets/hot-springs-united-states/
+https://www.openstreetmap.org/copyright
+The location of a listing can differ from the spring or a public entrance.
+
+Retail directory: AllThePlaces, CC0 1.0, run 2026-12-05-13-32-33.
+https://www.alltheplaces.xyz/
+https://creativecommons.org/publicdomain/zero/1.0/

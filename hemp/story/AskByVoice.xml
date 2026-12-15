@@ -14,7 +14,7 @@ along with this software (see the LICENSE.md file). If not, see
 -->
 <process-story title="Ask by Voice" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-hemp.xsd">
-    <description>The voice assistant (plans/initial-design.md §5.13).</description>
+    <description>Search by voice on first launch with the embedded English model. Keep microphone audio on this device.</description>
     <activity id="av1ak" actors="Traveler"><action>records a spoken request: where is a person, route to a place, find a place, share my location, SOS</action></activity>
     <activity id="av2cf" actors="Traveler"><condition>When the request acts (a share, a route, an SOS)</condition><action>hears what will be done and records a yes or a no</action></activity>
     <activity id="av3an" actors="Traveler"><action>hears the answer, with its age and confidence</action></activity>

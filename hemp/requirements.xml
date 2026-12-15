@@ -60,8 +60,8 @@ along with this software (see the LICENSE.md file). If not, see
         <link type="requires" ref="story/FindAndRoute#ar5rv"/>
     </requirement>
     <requirement id="r4off">
-        <text>After a cold start without a network, open each downloaded region. Search, save, route, reroute, speak directions and record tracks locally.
-            Keep private history available. Show the age of remote information and distinguish pending delivery from confirmed receipt.</text>
+        <text>I can zoom beyond installed areas, cache visible streets and select a section for offline use. After a cold start without a network, open each downloaded region. Search, save, route, reroute, speak directions and record tracks locally.
+            Check the house number, street, unit and supplied postal details before offering an address. Keep private history available. Show the age of remote information and distinguish pending delivery from confirmed receipt.</text>
         <link type="requires" ref="story/DownloadRegion#ad8op"/>
         <link type="requires" ref="story/DownloadRegion#ad9sr"/>
         <link type="requires" ref="story/DownloadRegion#ad5dl"/>
@@ -85,6 +85,12 @@ along with this software (see the LICENSE.md file). If not, see
         <text>When something cannot be done, the app says so and names the next thing to try.</text>
         <link type="requires" ref="story/FindAndRoute#ar3nf"/>
         <link type="requires" ref="story/AskByVoice#av4no"/>
+    </requirement>
+    <requirement id="rnear">
+        <text>I can find a restaurant, coffee shop, named business, trail or trailhead near my position or a selected area.
+            I can search the visible map, compare distances and select a result offline. Stream missing map data when enabled.</text>
+        <link type="requires" ref="story/ChooseStop#anear"/>
+        <link type="requires" ref="story/ChooseStop#amove"/>
     </requirement>
     <requirement id="r5bgn">
         <text>I can choose a suitable stop, compare arrival times and continue the trip with my original destination.</text>

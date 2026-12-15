@@ -2,6 +2,8 @@
 
 | File | What |
 | --- | --- |
+| [offline-quality.md](offline-quality.md) | Address accuracy, map coverage and trail checks |
+| [nearby.md](nearby.md) | Nearby business search, viewport selection and offline checks |
 | [voice.md](voice.md) | Local speech model and packaged walking cues |
 | [reference-comparison.md](reference-comparison.md) | Source comparison, release gaps and field checks |
 | [android-release.md](android-release.md) | Signed APK, Obtainium upgrade and Overture test regions |

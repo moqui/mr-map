@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 dir=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$dir/../../../../.." && pwd)
+root=${MR_MOQUI:-$(cd "$dir/../../../../.." && pwd)}
+test -f "$root/crates/moqui-desktop/shell/js/launch.js"
 dest=$1
 mkdir -p "$dest/start"
 cp "$dir"/offline/* "$dest/start/"
 sed -e 's@<title>MR Moqui</title>@<title>MR Map</title><link rel="stylesheet" href="/shell/start/map.css">@' \
-    -e 's@<script src="/shell/js/shell.js"></script>@<script src="/shell/start/regions.js"></script><script src="/shell/start/engine.js"></script><script src="/shell/start/navigation.js"></script><script src="/shell/start/main.js"></script>@' \
+    -e '/<script src="\/libs\/vue\//i\    <template id="account-scripts">' \
+    -e 's@<script src="/shell/js/shell.js"></script>@<script src="/shell/js/shell.js"></script></template><script src="/shell/js/launch.js" data-defer-account></script><script src="/shell/start/regions.js"></script><script src="/shell/start/engine.js"></script><script src="/shell/start/navigation.js"></script><script src="/shell/start/reader.js"></script><script src="/shell/start/download.js"></script><script src="/shell/start/tiles.js"></script><script src="/shell/start/stream.js"></script><script src="/shell/start/overview.js"></script><script src="/shell/start/journey.js"></script><script src="/shell/start/people.js"></script><script src="/shell/start/dem.js"></script><script src="/shell/start/terrain.js"></script><script src="/shell/start/plan.js"></script><script src="/shell/start/track.js"></script><script src="/shell/start/gpx.js"></script><script src="/shell/start/modes.js"></script><script src="/shell/start/main.js"></script>@' \
     -e 's@>MR Moqui</div>@>MR Map</div>@' "$root/crates/moqui-desktop/shell/index.html" > "$dest/index.html"
 grep -q '/shell/start/main.js' "$dest/index.html"

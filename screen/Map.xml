@@ -12,5 +12,84 @@
         <subscreens-item name="LocalMap" menu-include="false" location="component://tools/screen/Maps/LocalMap.xml"/>
         <subscreens-item name="LocationSharesTui" menu-include="false" location="component://tools/screen/Maps/LocationSharesTui.xml"/>
     </subscreens>
+    <!-- People › Share my location › Find (android/offline/people.js): PeopleServices.find#SharePeople. Always an object:
+        {people, invite} or {error: {code, message}} with the status, so a refused or failed search never reads as
+        "No people found". invite.guestLink: nobody matched, and the app offers a guest link (createShare LsaLink). -->
+    <transition name="sharePeople" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const search = () => {
+                const failed = (status, code, message) => ({status, body: {error: {code, message: ec.l10n.localize(message)}}})
+                const signedOut = () => failed(401, 'notSignedIn', 'Sign in to find people.')
+                if (!ec.user.userId) return signedOut()
+                ec.message.pushErrors()
+                let out = null, failure = null
+                try {
+                    out = ec.service.sync().name('mr.map.PeopleServices.find#SharePeople')
+                        .parameters({term: String(ec.web.parameters.term || ''), limit: 12}).call()
+                    if (ec.message.hasError() || !out) failure = ec.message.getErrorsString() || 'no result'
+                } catch (err) {
+                    failure = err?.message ?? String(err)
+                } finally { ec.message.clearErrors(); ec.message.popErrors() }
+                if (failure) {
+                    // the term is never logged
+                    ec.logger.warn('Map people search failed: ' + failure)
+                    return failed(500, 'failed', 'Could not search for people. Try again.')
+                }
+                if (out.reasonCode === 'notSignedIn') return signedOut()
+                return {status: 200, body: {people: Array.from(out.people || []), reasonCode: out.reasonCode || null,
+                    invite: out.reasonCode === 'noMatch' ? {guestLink: true} : null}}
+            }
+            const answer = search()
+            ec.web.response.setStatus(answer.status)
+            ec.web.sendJsonResponse(answer.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <!-- People › Circles (android/offline/people.js): the person's circles and pending invitations, as JSON
+        {circles, invitations} or {error: {code, message}}. The same services as the Circles screen. -->
+    <transition name="myCircles" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const answer = (() => {
+                if (!ec.user.userId) return {status: 401, body: {error: {code: 'notSignedIn', message: ec.l10n.localize('Sign in to see your circles.')}}}
+                const out = ec.service.sync().name('mr.map.CircleServices.find#MyCircles').call() || {}
+                if (ec.message.hasError()) {
+                    ec.logger.warn('Map circles read failed: ' + ec.message.getErrorsString())
+                    ec.message.clearErrors()
+                    return {status: 500, body: {error: {code: 'failed', message: ec.l10n.localize('Could not load your circles. Try again.')}}}
+                }
+                return {status: 200, body: {circles: Array.from(out.circles || []).map(c => ({chatRoomId: c.chatRoomId, roomName: c.roomName})),
+                    invitations: Array.from(out.invitations || []).map(i => ({chatRoomInviteId: i.chatRoomInviteId, chatRoomId: i.chatRoomId,
+                        roomName: i.roomName, invitedByName: i.invitedByName}))}}
+            })()
+            ec.web.response.setStatus(answer.status)
+            ec.web.sendJsonResponse(answer.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <!-- People › Circles: create, invite, accept, decline or leave (CircleServices.update#Circle, which checks the caller).
+        {applied: true, circleId, invitationId} or {error: {code, message}} with the service's message. -->
+    <transition name="updateCircle" method="post">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const answer = (() => {
+                if (!ec.user.userId) return {status: 401, body: {error: {code: 'notSignedIn', message: ec.l10n.localize('Sign in to change your circles.')}}}
+                const operation = String(p.operation || '')
+                if (!['create', 'invite', 'accept', 'decline', 'leave'].includes(operation))
+                    return {status: 400, body: {error: {code: 'badOperation', message: ec.l10n.localize('Circle or invitation unavailable')}}}
+                const out = ec.service.sync().name('mr.map.CircleServices.update#Circle').parameters({operation,
+                    roomName: p.roomName || null, chatRoomId: p.chatRoomId || null, invitee: p.invitee || null,
+                    chatRoomInviteId: p.chatRoomInviteId || null}).call() || {}
+                if (ec.message.hasError()) {
+                    const message = ec.message.getErrorsString()
+                    ec.message.clearErrors()
+                    return {status: 400, body: {error: {code: 'refused', message}}}
+                }
+                return {status: 200, body: {applied: true, circleId: out.circleId || null, invitationId: out.invitationId || null}}
+            })()
+            ec.web.response.setStatus(answer.status)
+            ec.web.sendJsonResponse(answer.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
     <widgets><subscreens-panel id="map-panel" type="popup"/></widgets>
 </screen>

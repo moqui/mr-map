@@ -1,6 +1,6 @@
 <test-scenario story="story/AskByVoice">
     <description>The client fixture in webroot/test/client/ShellMapsOffline.spec.js covers the shell. Repeat on a disconnected phone for release.</description>
-    <step id="cv1mi"><text>Open a downloaded region. Without a dictation model, verify that voice search never opens the microphone.</text><link type="tests" ref="story/AskByVoice#av1ak"/></step>
-    <step id="cv2fi"><text>Use the installed dictation model to find a place. Verify that the microphone stops and the local search returns the same place as typing.</text><link type="tests" ref="story/AskByVoice#av1ak"/></step>
+    <step id="cv1mi"><text>Open a bundled map offline without an account. Tap the microphone. Deny permission and verify typed search still works.</text><link type="tests" ref="story/AskByVoice#av1ak"/></step>
+    <step id="cv2fi"><text>Grant microphone access and use the embedded model to find a place. Verify that the microphone stops and the local search returns the same place as typing.</text><link type="tests" ref="story/AskByVoice#av1ak"/></step>
     <step id="cv3ca"><text>Cancel listening. A late transcript must never start a search or send a location.</text><link type="tests" ref="story/AskByVoice#av1ak"/></step>
 </test-scenario>

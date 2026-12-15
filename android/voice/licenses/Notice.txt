@@ -1,0 +1,20 @@
+NVIDIA Nemotron Speech Streaming English 0.6B
+Licensed by NVIDIA Corporation under the NVIDIA Open Model License
+See NVIDIA-License.pdf.
+https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b
+
+This build uses the quantized streaming ONNX export from sherpa-onnx.
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+
+sherpa-onnx by the k2-fsa contributors, Apache-2.0. See SHERPA-LICENSE.txt.
+ONNX Runtime by Microsoft Corporation, MIT. See ONNX-RUNTIME-LICENSE.txt.
+
+English walking directions use Bryce Beattie's public-domain LJSpeech medium model.
+https://brycebeattie.com/files/tts/
+See PIPER-LJSPEECH-MODEL.txt for the public-domain dataset and training notes.
+The quantized Piper VITS model and tokens come from sherpa-onnx.
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models
+
+The pronunciation dictionary converts CMUdict entries to IPA for the Piper model.
+https://github.com/cmusphinx/cmudict/tree/74790861f652b15e4ac49015a90074ad62a27690
+See CMUDICT-LICENSE.txt.

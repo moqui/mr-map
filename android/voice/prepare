@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+cache=${1:?Specify a cache directory}
+name=nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25
+mkdir -p "$cache/$name" "$cache/assets/voice" "$cache/assets/licenses"
+cp licenses/* "$cache/assets/licenses/"
+fetch_verified() {
+    if [[ ! -f $1 ]]; then
+        curl -fsSL --retry 2 "$2" -o "$1.part"
+        mv "$1.part" "$1"
+    fi
+    printf '%s  %s\n' "$3" "$1" | sha256sum --check
+}
+source_url=https://github.com/k2-fsa/sherpa-onnx/releases/download
+fetch_verified "$cache/sherpa.aar" "$source_url/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar" 0a8a733aeec4da28f0a22375606ee1c7d8b9c7125babd707a9a0d4e3a3975087
+digest=78e2b79fcf7271553a74402a76b771b09ea40117a39566a79f52235b23db6358
+fetch_verified "$cache/$name/model.tar.bz2" "$source_url/asr-models/sherpa-onnx-$name.tar.bz2" "$digest"
+if ! (cd "$cache/assets" && sha256sum -c --status -) < SHA256SUMS; then
+tar -xjf "$cache/$name/model.tar.bz2" -C "$cache/assets/voice" --strip-components=1 \
+    sherpa-onnx-"$name"/{encoder.int8.onnx,decoder.int8.onnx,joiner.int8.onnx,tokens.txt}
+(cd "$cache/assets" && sha256sum -c -) < SHA256SUMS
+fi
+tts=vits-piper-en_US-ljspeech-medium-int8
+fetch_verified "$cache/$tts.tar.bz2" "$source_url/tts-models/$tts.tar.bz2" 24dc3bd77dd48c291e52c297878d3437c9492f245d823d7f6a06c4bbb67f4b6b
+fetch_verified "$cache/cmudict.dict" "https://raw.githubusercontent.com/cmusphinx/cmudict/74790861f652b15e4ac49015a90074ad62a27690/cmudict.dict" 81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22
+if ! (cd "$cache/assets" && sha256sum -c --status -) < DIRECTIONS.sha256; then
+    mkdir -p "$cache/assets/directions"
+    tar -xjf "$cache/$tts.tar.bz2" -C "$cache/assets/directions" --strip-components=1 "$tts"/{en_US-ljspeech-medium.onnx,tokens.txt}
+    python3 pronunciations.py "$cache/cmudict.dict" "$cache/assets/directions/lexicon.txt"
+    (cd "$cache/assets" && sha256sum -c -) < DIRECTIONS.sha256
+fi
+mkdir -p "$cache/java"
+cp ShellExtension.kt MapTransfer.kt MapGuide.kt "$cache/java/"
+cp rules.pro "$cache/"
+mkdir -p "$cache/assets/transfer"
+cp ../offline/{tiles,regions,stream,reader,engine,download,dem}.js transfer.js "$cache/assets/transfer/"
+# Offline cues for the guidance service when the phone has no system speech.
+mkdir -p "$cache/assets/cues"
+cp ../offline/voice.json "$cache/assets/cues/"

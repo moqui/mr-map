@@ -6,8 +6,8 @@ The release evidence must include an actual update on a device.
 ## Build and verify
 
 Use the component directory. Keep the signing key outside the checkout.
-The ARM64 application ID is `org.moqui.map`.
-Use the same ID and certificate for later releases. The app opens central Florence without sign-in. The account shell starts at `/qapps/maps/Offline`.
+The ARM64 and x86-64 application ID is `org.moqui.map`.
+Use the same ID and certificate for later releases. The app opens the local map without sign-in. People and account sign-in stay on that map.
 
 1. Configure [Android release signing](../../../../../crates/moqui-mobile/README.md) in the build environment.
 2. Set `MAP_CERT_SHA256` to the trusted release certificate fingerprint from the signing record.
@@ -37,7 +37,7 @@ cmp florence.json "$app/android/offline/florence.json"
 ```
 
 Check the matching data notices in `android/offline/credits.txt` before changing the extract.
-The starter includes Florence and two small US transport extracts. Keep Boston data out of the APK pending redistribution review.
+The starter includes Florence and three small US transport extracts. Keep Boston data out of the APK pending redistribution review.
 
 ## Prepare another area
 
@@ -60,7 +60,7 @@ Disable the US-specific `includeAddresses` check only after reviewing the replac
 With `networkOnly` false, the compiler includes all available layers from the area cache.
 Review the data sources and their terms before distributing a file.
 The [linear referencing method](https://docs.overturemaps.org/guides/transportation/linear-referencing/) uses WGS84 distances.
-Transfer the JSON file once. Use **Maps → Import map**. Switch regions under **Maps**.
+Transfer the JSON file once. Use **Maps → Map settings → Import file**. Switch regions under **Maps**.
 The device remembers the selected file and replaces an existing file with matching bounds.
 A route cannot cross into another region.
 
@@ -70,7 +70,7 @@ Run `python android/regions/voice.py MODEL.onnx android/offline/voice.json` with
 ## Device acceptance
 
 1. Add the approved release source in Obtainium. Install the first signed APK through it.
-2. Sign in. Verify that the app opens the map. Download the first region and its speech model.
+2. Sign in. Verify that the app opens the map. Download the first region. Check the two bundled speech models before signing in.
 3. Disable all networking. Restart the phone. Search the installed map and save a point.
 4. Reconnect. Check that the point syncs once. Let Obtainium discover and install the next release.
 5. Disable networking again. Reopen the app. Check account identity and the existing map without another download.
@@ -88,3 +88,46 @@ Use one pinned Overture release per run. Record its date, licenses and import co
 
 The framework checks remove their test regions. Build persistent packages separately with licensed street tiles and Overture data.
 Repeat the searches on the disconnected device. Check storage and memory on a larger package before release.
+
+## Offline retail search
+
+The bundled directory supplements Overture Places for supported store chains.
+Search a brand, a brand with a city, or a branch name with its brand.
+Without a city or branch, results cover up to 250 km from the map center.
+Search this area limits results to the viewport. Distances are straight-line estimates.
+
+To refresh the directory, download the [AllThePlaces output archive](https://www.alltheplaces.xyz/).
+Run `python3 android/regions/retail.py /path/to/output.zip` from the repository root.
+Record the archive run identifier in `android/offline/credits.txt`.
+The importer keeps point locations for selected retail categories with a brand ID and at least two branches.
+Check the branch count and run StarterStream before publishing.
+Listings are a snapshot. Check the retailer for recent moves and closures.
+
+## Background downloads
+
+Start a regional download from Maps. The Android data sync service owns the transfer.
+It uses the same local storage and tile installer as the map. Only the installed app can start the service.
+Android can display progress and Pause in a notification. Return to Maps to inspect the transfer.
+Choose the same region to resume it. Completed tile batches and shared tile ownership survive interruptions.
+A custom walking section is saved in one operation. Restart an interrupted walking section from the beginning.
+
+For the release check, start a region with several batches. Switch apps and check that more batches commit.
+Return to Maps, pause and resume the region. Check the saved region after relaunch with networking off.
+Force-stop, Android time limits, storage limits and network failures can interrupt a download.
+The service logs each saved batch under the `MapTransfer` tag. Check that the log continues with the screen off.
+Regions start the world base layer at zoom 6. Lower base tiles exceed 8 MB. The overview draws those zooms.
+
+## Wilderness field check on the emulator
+
+Use synthetic positions only. Never use a real person's location or track.
+
+1. Download two adjacent 3 km walking sections from **Maps → City or coordinates**. Lock the screen during each download.
+2. Enable airplane mode. Restart the app. Check that the map name says **+ 1 joined** and shows contours.
+3. Plan a hike from a trail in one section to a trail in the other. Check distance, time, climb and the profile.
+4. Start **Record**, then **Use route** and **Start**. Lock the screen.
+5. Replay fixes along the route with `adb emu geo fix`, one per second, with a 70 m detour.
+6. Check the `MapGuide` log: turn cues, "Off route", "Back on route" and "End of the route".
+7. Kill the app process. Check that the service restarts and the recording continues.
+8. Finish the track. Check its profile, **Export GPX** to Downloads and **Import GPX** of that file.
+
+The emulator check does not cover a real GPS receiver, battery saver, vendor background limits, Bluetooth audio or a phone restart.

@@ -1,0 +1,12 @@
+{
+  "name": "Orem, Utah",
+  "bounds": [
+    -111.712,
+    40.2835,
+    -111.676,
+    40.3105
+  ],
+  "credits": "Overture Maps Foundation transportation 2026-11-18.0. © OpenStreetMap contributors and TomTom. Modified street geometry, name index and filtered walking graph under ODbL 1.0. https://opendatacommons.org/licenses/odbl/1-0/ · https://www.openstreetmap.org/copyright · https://docs.overturemaps.org/attribution/ · Partial coverage. This is a walking map. Check local signs. Addresses from US DOT National Address Database 20260930 via Overture. US public domain. Street, house and unit labels combined and coordinates projected. Water and land use © OpenStreetMap contributors under ODbL 1.0. Places include Overture-signals and RenderSEO under CDLA Permissive 2.0. ",
+  "networkOnly": false,
+  "includeAddresses": true
+}

@@ -1,0 +1,1436 @@
+diff --git a/crates/moqui-client-tauri/src/commands.rs b/crates/moqui-client-tauri/src/commands.rs
+index cead19e08..f11a660a4 100644
+--- a/crates/moqui-client-tauri/src/commands.rs
++++ b/crates/moqui-client-tauri/src/commands.rs
+@@ -124,6 +124,13 @@ pub fn state_json(state: &ClientState) -> Value {
+ pub fn client_state(app: AppHandle, webview: Webview, nonce: Option<String>) -> Result<Value, String> {
+     let state = shell_state(&app, &webview, nonce.as_deref())?;
+     let mut answer = state_json(&state);
++    if answer["signedIn"] == true && moqui_lib::sync::lock(&state.open_pending).is_none() {
++        if let (Some(id), Some(path)) = (answer["current"].as_str(), answer["startPath"].as_str()) {
++            if crate::saved::page(path) {
++                answer["savedStart"] = json!(crate::saved::read(&state, id, path, crate::saved::Kind::Page).is_some());
++            }
++        }
++    }
+     let notice = answer["current"]
+         .as_str()
+         .and_then(|id| moqui_lib::sync::lock(&state.notice).remove(id));
+diff --git a/crates/moqui-client-tauri/src/lib.rs b/crates/moqui-client-tauri/src/lib.rs
+index ae6732b04..145bf855f 100644
+--- a/crates/moqui-client-tauri/src/lib.rs
++++ b/crates/moqui-client-tauri/src/lib.rs
+@@ -41,6 +41,7 @@ pub mod lan;
+ pub mod mesh;
+ pub mod outbox;
+ pub mod packages;
++mod saved;
+ pub mod scheme;
+ pub mod shell_load;
+ pub mod sockets;
+diff --git a/crates/moqui-client-tauri/src/saved.rs b/crates/moqui-client-tauri/src/saved.rs
+new file mode 100644
+index 000000000..4a67eab76
+--- /dev/null
++++ b/crates/moqui-client-tauri/src/saved.rs
+@@ -0,0 +1,237 @@
++// This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License.
++//! Optional, build-selected GETs for standalone apps. Never share the shell's origin or account storage.
++use crate::{ClientState, APP_ORIGIN};
++use moqui_client::app::Client;
++use moqui_client::proxy::{cross_site, header, Request};
++use tauri::http::{Response, StatusCode};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Kind {
++    Page,
++    Asset,
++    Data,
++}
++
++// The test build exercises the same selection path on a generic fixture.
++#[cfg(test)]
++const PAGES: Option<&str> = Some("/start /start?variant=overview");
++#[cfg(test)]
++const ASSETS: Option<&str> = Some("/app.js /app.css");
++#[cfg(test)]
++const READS: Option<&str> = Some("/rows");
++#[cfg(not(test))]
++const PAGES: Option<&str> = option_env!("MOQUI_SAVED_PAGES");
++#[cfg(not(test))]
++const ASSETS: Option<&str> = option_env!("MOQUI_SAVED_ASSETS");
++#[cfg(not(test))]
++const READS: Option<&str> = option_env!("MOQUI_SAVED_READS");
++
++fn listed(list: Option<&str>, path: &str) -> bool {
++    list.unwrap_or_default()
++        .split_ascii_whitespace()
++        .any(|item| item == path)
++}
++
++pub(crate) fn page(path: &str) -> bool {
++    listed(PAGES, path)
++}
++
++pub(crate) fn select(req: &Request, origin: &str, document: bool, has_key: bool) -> Option<Kind> {
++    if !has_key
++        || origin != APP_ORIGIN
++        || req.method != "GET"
++        || cross_site(&req.headers, origin)
++        || header(&req.headers, "range").is_some()
++    {
++        return None;
++    }
++    if document {
++        return page(&req.path).then_some(Kind::Page);
++    }
++    let (path, query) = req.path.split_once('?').unwrap_or((&req.path, ""));
++    if is_asset(path, query) {
++        return Some(Kind::Asset);
++    }
++    if listed(READS, path) && safe_query(query) {
++        return Some(Kind::Data);
++    }
++    None
++}
++
++fn is_asset(path: &str, query: &str) -> bool {
++    listed(ASSETS, path)
++        && (query.is_empty()
++            || query
++                .strip_prefix("v=")
++                .is_some_and(|v| v.len() <= 80 && v.bytes().all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))))
++}
++
++// Standalone templates use quoted, root-relative JS and stylesheet URLs. Only literal,
++// build-approved paths may be fetched with the device key. Never follow links or images.
++pub(crate) fn missing(core: &Client, id: &str, html: &[u8]) -> Option<Vec<String>> {
++    let text = std::str::from_utf8(html).ok()?;
++    let keys = core.with_store(id, |store| store.answer_keys("saved:"))?;
++    let mut paths = Vec::new();
++    for elem in text.split('<') {
++        let tag = elem.split('>').next()?;
++        let attr = if tag.starts_with("script ") {
++            "src="
++        } else if tag.starts_with("link ") && tag.contains("stylesheet") {
++            "href="
++        } else {
++            continue;
++        };
++        let Some(raw) = tag.split_ascii_whitespace().find_map(|item| item.strip_prefix(attr)) else {
++            continue;
++        };
++        let resource = raw.trim_matches(['"', char::from(39)]);
++        let (path, query) = resource.split_once('?').unwrap_or((resource, ""));
++        if !is_asset(path, query) {
++            return None;
++        }
++        if !keys.contains(&format!("saved:{resource}")) {
++            if paths.len() >= 64 {
++                return None;
++            }
++            paths.push(resource.to_string());
++        }
++    }
++    Some(paths)
++}
++
++#[cfg(test)]
++const QUERY_KEYS: Option<&str> = Some("date days view pageIndex");
++#[cfg(not(test))]
++const QUERY_KEYS: Option<&str> = option_env!("MOQUI_SAVED_QUERY_KEYS");
++#[cfg(test)]
++const EMPTY_KEYS: Option<&str> = Some("searchText");
++#[cfg(not(test))]
++const EMPTY_KEYS: Option<&str> = option_env!("MOQUI_SAVED_EMPTY_KEYS");
++
++fn safe_query(query: &str) -> bool {
++    query.len() <= 512
++        && query.split('&').all(|pair| {
++            if pair.is_empty() {
++                return true;
++            }
++            let Some((key, value)) = pair.split_once('=') else {
++                return false;
++            };
++            listed(QUERY_KEYS, key) || (listed(EMPTY_KEYS, key) && value.is_empty())
++        })
++}
++
++fn matches_type(kind: Kind, mime: &str) -> bool {
++    let mime = mime.split(';').next().unwrap_or_default().trim();
++    match kind {
++        Kind::Page => mime == "text/html",
++        Kind::Asset => matches!(
++            mime,
++            "text/css" | "application/javascript" | "text/javascript" | "image/svg+xml" | "image/png" | "font/woff2"
++        ),
++        Kind::Data => mime == "application/json",
++    }
++}
++
++pub(crate) fn save(core: &moqui_client::app::Client, id: &str, path: &str, kind: Kind, response: &Response<Vec<u8>>) {
++    let headers = response.headers();
++    let mime = headers
++        .get("content-type")
++        .and_then(|s| s.to_str().ok())
++        .unwrap_or_default();
++    if response.status() != StatusCode::OK
++        || !matches_type(kind, mime)
++        || headers.contains_key("content-disposition")
++        || response.body().is_empty()
++        || response.body().len() > 4 * 1024 * 1024
++    {
++        return;
++    }
++    if kind == Kind::Data {
++        let Ok(value) = serde_json::from_slice::<serde_json::Value>(response.body()) else {
++            return;
++        };
++        if !value.is_object() || value.get("errors").is_some() || value.get("error").is_some() {
++            return;
++        }
++    }
++    let mut body = response.body().clone();
++    if kind == Kind::Page {
++        // Device keys authenticate these pages. A web session token must not go to disk.
++        let Ok(mut text) = String::from_utf8(body) else {
++            return;
++        };
++        let marker = r#"<meta name="moquiSessionToken" content=""#;
++        let Some(start) = text.find(marker).map(|n| n + marker.len()) else {
++            return;
++        };
++        let Some(end) = text[start..].find('"') else {
++            return;
++        };
++        text.replace_range(start..start + end, "");
++        body = text.into_bytes();
++    }
++    let fields: Vec<_> = headers
++        .iter()
++        .filter(|(name, _)| {
++            matches!(
++                name.as_str(),
++                "content-type"
++                    | "content-security-policy"
++                    | "permissions-policy"
++                    | "x-frame-options"
++                    | "referrer-policy"
++                    | "x-content-type-options"
++                    | "cross-origin-opener-policy"
++                    | "cross-origin-resource-policy"
++                    | "cross-origin-embedder-policy"
++            )
++        })
++        .map(|(name, value)| (name.as_str(), value.as_bytes()))
++        .collect();
++    let Ok(metadata) = serde_json::to_string(&fields) else {
++        return;
++    };
++    core.with_store(id, |store| {
++        if let Err(err) = store.put_answer(&format!("saved:{path}"), "", &metadata, &body) {
++            tracing::warn!("Could not save app content: {err}");
++        }
++    });
++}
++
++pub(crate) fn read(state: &ClientState, id: &str, path: &str, kind: Kind) -> Option<Response<Vec<u8>>> {
++    let item = state
++        .core
++        .with_store(id, |store| store.answer(&format!("saved:{path}"), ""))??;
++    if kind == Kind::Page && !missing(&state.core, id, &item.body)?.is_empty() {
++        return None;
++    }
++    let fields: Vec<(String, Vec<u8>)> = serde_json::from_str(&item.content_type).ok()?;
++    let mut response = Response::builder()
++        .header("cache-control", "no-store")
++        .header("X-Moqui-Offline", "1")
++        .header("X-Moqui-Saved-At", item.stored_ms.to_string());
++    for (name, value) in fields {
++        response = response.header(name, value);
++    }
++    let result = response.body(item.body).ok()?;
++    matches_type(kind, result.headers().get("content-type")?.to_str().ok()?).then_some(result)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn exact_paths_and_read_queries_only() {
++        assert!(listed(Some("/one /two"), "/two"));
++        assert!(!listed(Some("/one /two"), "/two/write"));
++        assert!(safe_query("date=2026-01-02&days=1"));
++        assert!(safe_query("view=recent&searchText="));
++        for query in ["searchText=private", "token=abc", "date=x&key=y", "%73earchText=secret"] {
++            assert!(!safe_query(query));
++        }
++        assert!(!matches_type(Kind::Asset, "text/html"));
++        assert!(!matches_type(Kind::Data, "text/javascript"));
++        assert!(matches_type(Kind::Data, "application/json; charset=UTF-8"));
++    }
++}
+diff --git a/crates/moqui-client-tauri/src/scheme.rs b/crates/moqui-client-tauri/src/scheme.rs
+index 830fca9bb..4d5dbb633 100644
+--- a/crates/moqui-client-tauri/src/scheme.rs
++++ b/crates/moqui-client-tauri/src/scheme.rs
+@@ -41,7 +41,7 @@ use moqui_client::proxy::{header, Request, Upstream};
+ use tauri::http::{HeaderMap, Response, StatusCode};
+ use tauri::AppHandle;
+ 
+-use crate::{ClientState, SHELL_ORIGIN};
++use crate::{saved, ClientState, SHELL_ORIGIN};
+ 
+ /// The page's chat store passphrase (WebrootCrypto.js `storeKeysOf`, docs/interfaces/Chat-Keys.md "Store key").
+ const STORE_KEY_PATH: &str = "/ChatKeys/storeKey";
+@@ -339,6 +339,27 @@ pub fn answer(
+             .collect(),
+         body: request.into_body(),
+     };
++    let selected = saved::select(&forwarded, origin, document, key.is_some());
++    let saved_only = header(&forwarded.headers, "x-moqui-saved") == Some("1");
++    let resource = forwarded.path.clone();
++    let cached = || selected.and_then(|kind| saved::read(state, &account.id, &resource, kind));
++    if saved_only {
++        if selected == Some(saved::Kind::Data) {
++            if let Some(response) = cached() {
++                return response;
++            }
++        }
++        return plain(StatusCode::GATEWAY_TIMEOUT, "No saved data");
++    }
++    if matches!(selected, Some(saved::Kind::Page | saved::Kind::Asset)) {
++        if let Some(response) = cached() {
++            // Versioned assets are immutable. Check the entry page for updates outside the launch path.
++            if document && state.shell.network_ready() {
++                refresh_page(state, &account, forwarded);
++            }
++            return hooks.adapt(document, response);
++        }
++    }
+     let sent = if state.shell.network_ready() {
+         state
+             .core
+@@ -348,6 +369,11 @@ pub fn answer(
+     } else {
+         Err("this app cannot make secure connections".to_string())
+     };
++    if selected == Some(saved::Kind::Data) && sent.as_ref().map_or(true, |up| (500..600).contains(&up.status)) {
++        if let Some(response) = cached() {
++            return response;
++        }
++    }
+     let upstream = match sent {
+         Ok(upstream) => upstream,
+         Err(err) => {
+@@ -420,10 +446,109 @@ pub fn answer(
+     if let (Some(device), true) = (&store_key_device, json) {
+         store_key_answered(state, &account.id, device, &body);
+     }
+-    let html = header(&headers, "content-type").is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/html"));
++    let response = page_response(status, &headers, body, document, origin, over_lan);
++    if let Some(kind) = selected {
++        if matches!(status, 401 | 403 | 404 | 410) {
++            state.core.with_store(&account.id, |store| {
++                store.remove_answer(&format!("saved:{resource}"), "")
++            });
++        } else {
++            saved::save(&state.core, &account.id, &resource, kind, &response);
++        }
++    }
++    hooks.adapt(document, response)
++}
++
++fn refresh_page(state: &ClientState, account: &Account, request: Request) {
++    let core = Arc::clone(&state.core);
++    let host = Arc::clone(&state.host);
++    let id = account.id.clone();
++    run(Box::new(move || {
++        let Some((account, Some(key))) = core.current() else {
++            return;
++        };
++        if account.id != id {
++            return;
++        }
++        let path = request.path.clone();
++        let Ok(upstream) = core.proxy().send_within(
++            &account.server,
++            Some(&key),
++            crate::APP_ORIGIN,
++            request,
++            Some(std::time::Duration::from_secs(12)),
++        ) else {
++            return;
++        };
++        if matches!(upstream.status, 401 | 403 | 404 | 410) {
++            core.with_store(&id, |store| store.remove_answer(&format!("saved:{path}"), ""));
++            if upstream.status == 401 {
++                host.check_key(&account);
++            }
++            return;
++        }
++        if upstream.status != 200 {
++            return;
++        }
++        let headers = upstream.headers.clone();
++        let Ok(body) = upstream.body() else {
++            return;
++        };
++        let response = page_response(200, &headers, body, true, crate::APP_ORIGIN, false);
++        // Keep the last working entry until every required script and stylesheet is present.
++        let Some(missing) = saved::missing(&core, &id, response.body()) else {
++            return;
++        };
++        for resource in missing {
++            if !core
++                .current()
++                .is_some_and(|(active, token)| active.id == id && token.as_ref() == Some(&key))
++            {
++                return;
++            }
++            let asset = Request {
++                method: "GET".into(),
++                path: resource.clone(),
++                headers: Vec::new(),
++                body: Vec::new(),
++            };
++            let Ok(upstream) = core.proxy().send_within(
++                &account.server,
++                Some(&key),
++                crate::APP_ORIGIN,
++                asset,
++                Some(std::time::Duration::from_secs(12)),
++            ) else {
++                return;
++            };
++            if upstream.status != 200 {
++                return;
++            }
++            let headers = upstream.headers.clone();
++            let Ok(body) = upstream.body() else {
++                return;
++            };
++            let asset = page_response(200, &headers, body, false, crate::APP_ORIGIN, false);
++            saved::save(&core, &id, &resource, saved::Kind::Asset, &asset);
++        }
++        if saved::missing(&core, &id, response.body()).is_some_and(|resources| resources.is_empty()) {
++            saved::save(&core, &id, &path, saved::Kind::Page, &response);
++        }
++    }));
++}
++
++fn page_response(
++    status: u16,
++    headers: &[(String, String)],
++    body: Vec<u8>,
++    document: bool,
++    origin: &str,
++    over_lan: bool,
++) -> Response<Vec<u8>> {
++    let html = header(headers, "content-type").is_some_and(|kind| kind.to_ascii_lowercase().starts_with("text/html"));
+     let mut response = Response::builder().status(status);
+     let mut dropped: Vec<&str> = Vec::new();
+-    for (name, value) in &headers {
++    for (name, value) in headers {
+         if html && name.eq_ignore_ascii_case("content-security-policy") && !has_script_policy(value) {
+             dropped.push(value);
+             continue;
+@@ -442,7 +567,7 @@ pub fn answer(
+     }
+     // a window's or a frame's page: its media for its own origin, its loads of other hosts over https
+     let page = html && document;
+-    if page && header(&headers, "permissions-policy").is_none() {
++    if page && header(headers, "permissions-policy").is_none() {
+         response = response.header("Permissions-Policy", PAGE_PERMISSIONS_POLICY);
+     }
+     if origin == SHELL_ORIGIN {
+@@ -457,7 +582,7 @@ pub fn answer(
+     let response = response
+         .body(body)
+         .unwrap_or_else(|_| plain(StatusCode::BAD_GATEWAY, "The server's answer could not be passed on"));
+-    hooks.adapt(document, response)
++    response
+ }
+ 
+ /// A file of an offline map package on the device for the shell's page `label` (`moqui_client::packages::serve`): one
+diff --git a/crates/moqui-client-tauri/src/scheme_tests.rs b/crates/moqui-client-tauri/src/scheme_tests.rs
+index f6690cbf0..d84ae72d1 100644
+--- a/crates/moqui-client-tauri/src/scheme_tests.rs
++++ b/crates/moqui-client-tauri/src/scheme_tests.rs
+@@ -311,3 +311,79 @@ fn a_servers_policy_with_no_script_policy_is_kept_in_the_page() {
+         "<html><head><meta http-equiv=\"Content-Security-Policy\" content=\"form-action 'self' https://sso.example.com/?a=1&amp;b=&quot;2&quot;\"><meta http-equiv=\"Content-Security-Policy\" content=\"upgrade-insecure-requests\"></head></html>"
+     );
+ }
++
++#[test]
++fn standalone_page_waits_for_its_assets_and_retains_policy_without_the_web_token() {
++    use crate::saved::{save, Kind};
++    let Fixture {
++        state, dir, account, ..
++    } = fixture("saved-page", true);
++    let page = tauri::http::Response::builder()
++        .header("Content-Type", "text/html")
++        .header("Content-Security-Policy", "script-src 'self'")
++        .header("Set-Cookie", "secret")
++        .body(br#"<meta name="moquiSessionToken" content="token-secret"><script src="/app.js?v=2"></script>"#.to_vec())
++        .unwrap();
++    save(&state.core, &account, "/start", Kind::Page, &page);
++    let load = || {
++        super::answer(
++            &state,
++            "main",
++            get("/start", &[("sec-fetch-dest", "document")]),
++            APP_ORIGIN,
++            &super::NoHooks,
++        )
++    };
++    assert_eq!(load().status(), 502);
++    let script = tauri::http::Response::builder()
++        .header("Content-Type", "text/javascript")
++        .body(b"ready()".to_vec())
++        .unwrap();
++    save(&state.core, &account, "/app.js?v=1", Kind::Asset, &script);
++    assert_eq!(load().status(), 502);
++    save(&state.core, &account, "/app.js?v=2", Kind::Asset, &script);
++    let reply = load();
++    assert_eq!(reply.status(), 200);
++    assert_eq!(reply.headers()["x-moqui-offline"], "1");
++    assert_eq!(reply.headers()["content-security-policy"], "script-src 'self'");
++    assert!(reply.headers().get("set-cookie").is_none());
++    assert!(!String::from_utf8_lossy(reply.body()).contains("token-secret"));
++    assert!(crate::saved::missing(
++        &state.core,
++        &account,
++        br#"<script src="https://example.org/lib.js"></script>"#
++    )
++    .is_none());
++    state.core.keys().delete(&account).unwrap();
++    assert_ne!(load().status(), 200);
++    let _ = std::fs::remove_dir_all(&dir);
++}
++
++#[test]
++fn standalone_saved_reads_are_exact_and_never_return_searches_or_cross_origin_data() {
++    use crate::saved::{save, Kind};
++    let Fixture {
++        state, dir, account, ..
++    } = fixture("saved-data", true);
++    let data = tauri::http::Response::builder()
++        .header("Content-Type", "application/json")
++        .body(br#"{"rows":[1]}"#.to_vec())
++        .unwrap();
++    let path = "/rows?pageIndex=0&searchText=";
++    save(&state.core, &account, path, Kind::Data, &data);
++    let ask = |url, extra| super::answer(&state, "main", get(url, extra), APP_ORIGIN, &super::NoHooks);
++    let local = &[("x-moqui-saved", "1")];
++    assert_eq!(ask(path, local).body(), data.body());
++    assert_eq!(ask(path, &[]).headers()["x-moqui-offline"], "1");
++    assert_eq!(ask("/rows?pageIndex=1&searchText=", local).status(), 504);
++    assert_eq!(ask("/rows?pageIndex=0&searchText=test", local).status(), 504);
++    assert_eq!(
++        ask(path, &[("x-moqui-saved", "1"), ("origin", "https://example.org")]).status(),
++        504
++    );
++    assert_eq!(
++        ask(path, &[("x-moqui-saved", "1"), ("range", "bytes=1-")]).status(),
++        504
++    );
++    let _ = std::fs::remove_dir_all(&dir);
++}
+diff --git a/crates/moqui-desktop/shell/js/bundled-screens.js b/crates/moqui-desktop/shell/js/bundled-screens.js
+index 78481293a..e687d7fc5 100644
+--- a/crates/moqui-desktop/shell/js/bundled-screens.js
++++ b/crates/moqui-desktop/shell/js/bundled-screens.js
+@@ -1316,6 +1316,7 @@ module.exports = {
+         };
+     },
+     computed: {
++        canReport() { return !!moqui.shellReport; },
+         // the Android app (its notifications are its pushes, as MapsOffline's): its speech is on this device, and a
+         // model's download may wait for an unmetered network
+         phone() { return !!(window.moquiDesktop && window.moquiDesktop.pushDelivers === true); },
+@@ -2332,6 +2333,7 @@ module.exports = {
+         },
+         askNextVerify() { if (!this.verifyAsk.flowId && this.shellVerifyFlows.length) this.askVerify(this.shellVerifyFlows[0]); },
+         // the apps' privacy notice (docs/Privacy.md, SEC-CLI-122), outside the app
++        reportIssue() { moqui.shellReport(); },
+         openPrivacy() { moqui.shellPrivacy(); },
+         // the account's mesh radio (moquiDesktop.mesh, plans/archive/Chat-Mesh.md §4.7): its status now and then
+         readMesh() {
+@@ -3130,6 +3132,31 @@ module.exports = {
+                                                 [_directive_close_popup]
+                                               ])
+                                             : _createCommentVNode("", true),
++                                          (_ctx.canReport)
++                                            ? _withDirectives((_openBlock(), _createBlock(_component_q_item, {
++                                                key: 7,
++                                                clickable: "",
++                                                onClick: _ctx.reportIssue
++                                              }, {
++                                                default: _withCtx(() => [
++                                                  _createVNode(_component_q_item_section, { avatar: "" }, {
++                                                    default: _withCtx(() => [
++                                                      _createVNode(_component_q_icon, { name: "sym_o_feedback" })
++                                                    ]),
++                                                    _: 1
++                                                  }),
++                                                  _createVNode(_component_q_item_section, null, {
++                                                    default: _withCtx(() => [
++                                                      _createTextVNode(_toDisplayString(_ctx.t('Report an issue')), 1)
++                                                    ]),
++                                                    _: 1
++                                                  })
++                                                ]),
++                                                _: 1
++                                              }, 8, ["onClick"])), [
++                                                [_directive_close_popup]
++                                              ])
++                                            : _createCommentVNode("", true),
+                                           _withDirectives((_openBlock(), _createBlock(_component_q_item, {
+                                             clickable: "",
+                                             onClick: _ctx.openPrivacy
+@@ -4827,6 +4854,7 @@ module.exports = {
+     // another server: its providers are not the last one's
+     watch: { serverText() { this.providers = []; this.waiting = false; } },
+     computed: {
++        canReport() { return !!moqui.shellReport; },
+         serverText() { return this.server.trim(); },
+         // the build's conf leaves it to the user (client-conf device-mode choose)
+         asksMode() { return !!(this.state && this.state.deviceMode === 'choose'); },
+@@ -4837,6 +4865,7 @@ module.exports = {
+     beforeUnmount() { held.delete(this); },
+     methods: {
+         // the apps' privacy notice (docs/Privacy.md, SEC-CLI-122), before an account signs in too
++        reportIssue() { moqui.shellReport(); },
+         openPrivacy() { moqui.shellPrivacy(); },
+         t,
+         submit() {
+@@ -4909,22 +4938,24 @@ module.exports = {
+         {
+             const target = component;
+             target.render = (function () {
+-                const { toDisplayString: _toDisplayString, createElementVNode: _createElementVNode, openBlock: _openBlock, createElementBlock: _createElementBlock, createCommentVNode: _createCommentVNode, resolveComponent: _resolveComponent, withCtx: _withCtx, createVNode: _createVNode, createBlock: _createBlock, renderList: _renderList, Fragment: _Fragment, createTextVNode: _createTextVNode, withModifiers: _withModifiers } = Vue
++                const { toDisplayString: _toDisplayString, createElementVNode: _createElementVNode, createTextVNode: _createTextVNode, resolveComponent: _resolveComponent, withCtx: _withCtx, createVNode: _createVNode, resolveDirective: _resolveDirective, openBlock: _openBlock, createBlock: _createBlock, withDirectives: _withDirectives, createCommentVNode: _createCommentVNode, createElementBlock: _createElementBlock, renderList: _renderList, Fragment: _Fragment, withModifiers: _withModifiers } = Vue
+ 
+                 return function render(_ctx, _cache) {
++                  const _component_q_item_section = _resolveComponent("q-item-section")
++                  const _component_q_item = _resolveComponent("q-item")
++                  const _component_q_list = _resolveComponent("q-list")
++                  const _component_q_menu = _resolveComponent("q-menu")
++                  const _component_q_btn = _resolveComponent("q-btn")
+                   const _component_q_card_section = _resolveComponent("q-card-section")
+                   const _component_q_input = _resolveComponent("q-input")
+                   const _component_q_radio = _resolveComponent("q-radio")
+-                  const _component_q_btn = _resolveComponent("q-btn")
+                   const _component_q_card_actions = _resolveComponent("q-card-actions")
+                   const _component_q_card = _resolveComponent("q-card")
+                   const _component_q_form = _resolveComponent("q-form")
+                   const _component_q_item_label = _resolveComponent("q-item-label")
+                   const _component_q_icon = _resolveComponent("q-icon")
+-                  const _component_q_item_section = _resolveComponent("q-item-section")
+                   const _component_q_tooltip = _resolveComponent("q-tooltip")
+-                  const _component_q_item = _resolveComponent("q-item")
+-                  const _component_q_list = _resolveComponent("q-list")
++                  const _directive_close_popup = _resolveDirective("close-popup")
+ 
+                   return (_openBlock(), _createElementBlock("div", { class: "m-shell-sign-in q-pa-md" }, [
+                     _createVNode(_component_q_form, { onSubmit: _ctx.submit }, {
+@@ -4936,7 +4967,52 @@ module.exports = {
+                           default: _withCtx(() => [
+                             _createVNode(_component_q_card_section, null, {
+                               default: _withCtx(() => [
+-                                _createElementVNode("div", { class: "text-h6" }, _toDisplayString(_ctx.codeAsk ? _ctx.t('Authentication code') : _ctx.t('Sign in to a server')), 1),
++                                _createElementVNode("div", { class: "row items-center no-wrap" }, [
++                                  _createElementVNode("div", { class: "col text-h6" }, _toDisplayString(_ctx.codeAsk ? _ctx.t('Authentication code') : _ctx.t('Sign in to a server')), 1),
++                                  (_ctx.canReport)
++                                    ? (_openBlock(), _createBlock(_component_q_btn, {
++                                        key: 0,
++                                        type: "button",
++                                        flat: "",
++                                        round: "",
++                                        icon: "sym_o_more_vert",
++                                        "aria-label": _ctx.t('More options')
++                                      }, {
++                                        default: _withCtx(() => [
++                                          _createVNode(_component_q_menu, {
++                                            anchor: "bottom right",
++                                            self: "top right"
++                                          }, {
++                                            default: _withCtx(() => [
++                                              _createVNode(_component_q_list, null, {
++                                                default: _withCtx(() => [
++                                                  _withDirectives((_openBlock(), _createBlock(_component_q_item, {
++                                                    clickable: "",
++                                                    onClick: _ctx.reportIssue
++                                                  }, {
++                                                    default: _withCtx(() => [
++                                                      _createVNode(_component_q_item_section, null, {
++                                                        default: _withCtx(() => [
++                                                          _createTextVNode(_toDisplayString(_ctx.t('Report an issue')), 1)
++                                                        ]),
++                                                        _: 1
++                                                      })
++                                                    ]),
++                                                    _: 1
++                                                  }, 8, ["onClick"])), [
++                                                    [_directive_close_popup]
++                                                  ])
++                                                ]),
++                                                _: 1
++                                              })
++                                            ]),
++                                            _: 1
++                                          })
++                                        ]),
++                                        _: 1
++                                      }, 8, ["aria-label"]))
++                                    : _createCommentVNode("", true)
++                                ]),
+                                 (_ctx.failed || _ctx.error)
+                                   ? (_openBlock(), _createElementBlock("div", {
+                                       key: 0,
+diff --git a/crates/moqui-desktop/shell/js/launch.js b/crates/moqui-desktop/shell/js/launch.js
+new file mode 100644
+index 000000000..3a38fcf22
+--- /dev/null
++++ b/crates/moqui-desktop/shell/js/launch.js
+@@ -0,0 +1,37 @@
++// This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License.
++// Only standalone builds stage the shell libraries in an inert template. The host supplies
++// the signed-in account, the configured path and the availability of its local page.
++(async () => {
++    "use strict";
++    let loading = false;
++    function loadAccount() {
++        if (loading) return;
++        loading = true;
++        const template = document.getElementById("account-scripts");
++        for (const source of template.content.querySelectorAll("script[src]")) {
++            const script = document.createElement("script");
++            script.async = false;
++            script.src = source.getAttribute("src");
++            document.body.append(script);
++        }
++    }
++    if (document.currentScript?.hasAttribute("data-defer-account")) {
++        window.moquiLoadAccount = loadAccount;
++        return;
++    }
++    const host = window.moquiDesktop;
++    try {
++        const state = await host.state();
++        window.moquiLaunchState = state;
++        // A request to sign in, a pending link, a notice and deletion of shared data all
++        // belong to the full shell. Never skip that work on a direct launch.
++        if (state.current && state.signedIn && state.savedStart && state.startPath &&
++            !state.loadToken && !state.notice && !state.clearScopes?.length && !location.search) {
++            await host.openRemote(state.startPath);
++            return;
++        }
++    } catch (error) {
++        console.warn("Opening the account screen", error);
++    }
++    loadAccount();
++})();
+diff --git a/crates/moqui-desktop/shell/js/shell.js b/crates/moqui-desktop/shell/js/shell.js
+index 56b06c8e9..4c65b7a1f 100644
+--- a/crates/moqui-desktop/shell/js/shell.js
++++ b/crates/moqui-desktop/shell/js/shell.js
+@@ -29,6 +29,9 @@
+ 
+     // The apps' privacy notice (docs/Privacy.md; plans/archive/Security-Review.md SEC-CLI-122), in the system browser, from the
+     // account menu and the sign-in: the store listings link the same page.
++    // A local Android action. The web view never receives the draft or the account credentials.
++    moqui.shellReport = typeof window.moquiIssueReport?.postMessage === "function"
++        ? () => window.moquiIssueReport.postMessage("open") : null;
+     const PRIVACY_URL = "https://github.com/moqui/mr-moqui/blob/master/docs/Privacy.md";
+     moqui.shellPrivacy = () => {
+         if (host && typeof host.openExternal === "function") Promise.resolve(host.openExternal(PRIVACY_URL)).catch(() => window.open(PRIVACY_URL, "_blank", "noopener"));
+@@ -168,7 +171,9 @@
+         let retryServer = "";
+         let state = { accounts: [] };
+         // the browser storage of accounts the host deleted goes first (a shared device's account signed out)
+-        host.state().then((given) => (host.clearScopes ? host.clearScopes(given && given.clearScopes) : Promise.resolve()).then(() => given)).then((given) => {
++        const initial = window.moquiLaunchState;
++        delete window.moquiLaunchState;
++        (initial ? Promise.resolve(initial) : host.state()).then((given) => (host.clearScopes ? host.clearScopes(given && given.clearScopes) : Promise.resolve()).then(() => given)).then((given) => {
+             state = given || state;
+             // the page's query only from the host's own load of it (its token, answered once by its state): the sign-in it
+             // asks for, why the last one failed (an SSO sign-in that did not finish), and its server
+@@ -195,6 +200,10 @@
+     // start with nothing kept waits on Connecting. tries: the retries so far.
+     const openAccount = (state, tries) => {
+         const mine = ++attempt;
++        if (!tries && !kept(CONFIG_KEY) && showing !== Connecting) {
++            mount(Connecting, { server: accountServer(state), failed: "",
++                onSignIn: () => signIn(state, "", true) }, null);
++        }
+         return Promise.all([fetchJson("/qapps/clientConfig"), fetchJson("/shellData")]).then(([configAnswer, shellAnswer]) => {
+             if (mine !== attempt) return null;
+             let config = configAnswer.json;
+@@ -252,7 +261,7 @@
+                 moqui.l10n.setTimeZone(config.timeZone);
+                 if (config.currencies) moqui.l10n.setCurrencies(config.currencies);
+             }
+-            const ready = moqui.l10n
++            const ready = moqui.l10n && !offline && !state.startPath
+                 ? Promise.race([
+                     moqui.l10n.loadCatalog(config.locale, () => moqui.request("/apps/l10nCatalog?locale=" + encodeURIComponent((config.locale || "en").replace("-", "_")))
+                         .then((result) => result.json)).catch((err) => console.warn("no locale catalog", err)),
+diff --git a/crates/moqui-desktop/shell/screens/Root.qvue b/crates/moqui-desktop/shell/screens/Root.qvue
+index bc4e67c03..750d94098 100644
+--- a/crates/moqui-desktop/shell/screens/Root.qvue
++++ b/crates/moqui-desktop/shell/screens/Root.qvue
+@@ -106,6 +106,10 @@ along with this software (see the LICENSE.md file). If not, see
+                             <q-item-section avatar><q-icon name="sym_o_lan"></q-icon></q-item-section>
+                             <q-item-section>{{t('Local network addresses')}}</q-item-section>
+                         </q-item>
++                        <q-item v-if="canReport" clickable v-close-popup @click="reportIssue">
++                            <q-item-section avatar><q-icon name="sym_o_feedback"></q-icon></q-item-section>
++                            <q-item-section>{{t('Report an issue')}}</q-item-section>
++                        </q-item>
+                         <q-item clickable v-close-popup @click="openPrivacy">
+                             <q-item-section avatar><q-icon name="sym_o_privacy_tip"></q-icon></q-item-section>
+                             <q-item-section>{{t('Privacy')}}</q-item-section>
+@@ -554,6 +558,7 @@ module.exports = {
+         };
+     },
+     computed: {
++        canReport() { return !!moqui.shellReport; },
+         // the Android app (its notifications are its pushes, as MapsOffline's): its speech is on this device, and a
+         // model's download may wait for an unmetered network
+         phone() { return !!(window.moquiDesktop && window.moquiDesktop.pushDelivers === true); },
+@@ -1570,6 +1575,7 @@ module.exports = {
+         },
+         askNextVerify() { if (!this.verifyAsk.flowId && this.shellVerifyFlows.length) this.askVerify(this.shellVerifyFlows[0]); },
+         // the apps' privacy notice (docs/Privacy.md, SEC-CLI-122), outside the app
++        reportIssue() { moqui.shellReport(); },
+         openPrivacy() { moqui.shellPrivacy(); },
+         // the account's mesh radio (moquiDesktop.mesh, plans/archive/Chat-Mesh.md §4.7): its status now and then
+         readMesh() {
+diff --git a/crates/moqui-desktop/shell/screens/SignIn.qvue b/crates/moqui-desktop/shell/screens/SignIn.qvue
+index 935bf367a..d84e577b4 100644
+--- a/crates/moqui-desktop/shell/screens/SignIn.qvue
++++ b/crates/moqui-desktop/shell/screens/SignIn.qvue
+@@ -24,7 +24,16 @@ along with this software (see the LICENSE.md file). If not, see
+     <q-form @submit="submit">
+     <q-card flat bordered>
+         <q-card-section>
+-            <div class="text-h6">{{codeAsk ? t('Authentication code') : t('Sign in to a server')}}</div>
++            <div class="row items-center no-wrap">
++            <div class="col text-h6">{{codeAsk ? t('Authentication code') : t('Sign in to a server')}}</div>
++            <q-btn v-if="canReport" type="button" flat round icon="sym_o_more_vert" :aria-label="t('More options')">
++                <q-menu anchor="bottom right" self="top right">
++                    <q-list><q-item clickable v-close-popup @click="reportIssue">
++                        <q-item-section>{{t('Report an issue')}}</q-item-section>
++                    </q-item></q-list>
++                </q-menu>
++            </q-btn>
++            </div>
+             <div v-if="failed || error" role="alert" class="text-negative q-mt-sm">{{error || failed}}</div>
+         </q-card-section>
+         <q-card-section v-if="!codeAsk" class="q-gutter-y-sm">
+@@ -109,6 +118,7 @@ module.exports = {
+     // another server: its providers are not the last one's
+     watch: { serverText() { this.providers = []; this.waiting = false; } },
+     computed: {
++        canReport() { return !!moqui.shellReport; },
+         serverText() { return this.server.trim(); },
+         // the build's conf leaves it to the user (client-conf device-mode choose)
+         asksMode() { return !!(this.state && this.state.deviceMode === 'choose'); },
+@@ -119,6 +129,7 @@ module.exports = {
+     beforeUnmount() { held.delete(this); },
+     methods: {
+         // the apps' privacy notice (docs/Privacy.md, SEC-CLI-122), before an account signs in too
++        reportIssue() { moqui.shellReport(); },
+         openPrivacy() { moqui.shellPrivacy(); },
+         t,
+         submit() {
+diff --git a/crates/moqui-desktop/shell/shell.css b/crates/moqui-desktop/shell/shell.css
+index b7a41ab3d..eed728cb3 100644
+--- a/crates/moqui-desktop/shell/shell.css
++++ b/crates/moqui-desktop/shell/shell.css
+@@ -1,7 +1,7 @@
+ /* This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License. */
+ /* The desktop client's shell (index.html): what WebrootVue.qvt.css does not already style. */
+ .m-shell-starting { display: flex; align-items: center; justify-content: center; height: 100vh; font-family: sans-serif; opacity: 0.6; }
+-.m-shell-sign-in { max-width: 420px; margin: 8vh auto 0; }
++.m-shell-sign-in { max-width: 440px; }
+ /* the home: the chat fills the page under the header, edge to edge, like a phone messaging app */
+ .m-shell-home { position: relative; }
+ .m-shell-chat { position: absolute; inset: 0; }
+@@ -10,3 +10,15 @@
+ /* the offline Maps screen (screens/MapsOffline.qvue, plans/archive/Maps-Offline.md §2.5): a readable column, the map its width */
+ .m-maps-offline { max-width: 960px; margin: 0 auto; }
+ .m-maps-offline-results { max-height: 40vh; overflow-y: auto; }
++
++/* One account form for the phone and desktop, including the second factor and SSO. */
++.m-shell-sign-in { margin: clamp(12px, 5vh, 56px) auto 0; padding: 16px 20px 32px; }
++.m-shell-sign-in .q-card { border-radius: 20px; padding: 6px; }
++.m-shell-sign-in .text-h6 { font-size: 1.4rem; font-weight: 600; line-height: 1.35; }
++.m-shell-sign-in .q-field__control { border-radius: 12px; min-height: 48px; }
++.m-shell-sign-in .q-card__actions { gap: 6px; padding: 8px 16px 16px; }
++.m-shell-sign-in .q-card__actions .q-btn { min-height: 44px; border-radius: 12px; margin: 0; }
++.m-shell-sign-in button[type=submit] { width: 100%; order: -1; font-weight: 600; }
++.m-shell-sign-in .q-radio { min-height: 36px; }
++.m-shell-sign-in .text-caption { line-height: 1.45; }
++.m-shell-starting { margin: 0; height: 100dvh; }
+diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
+new file mode 100644
+index 000000000..93e8bac2d
+--- /dev/null
++++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
+@@ -0,0 +1,382 @@
++// This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License.
++package org.moqui.mobile;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.Context;
++import android.net.Uri;
++import android.os.Build;
++import android.text.InputFilter;
++import android.text.InputType;
++import android.util.AtomicFile;
++import android.view.Gravity;
++import android.view.View;
++import android.view.WindowManager;
++import android.widget.*;
++import java.io.*;
++import java.nio.charset.StandardCharsets;
++import java.util.UUID;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import org.json.JSONObject;
++
++/** A native editor. Only typed details and explicitly selected diagnostics are submitted. */
++public final class IssueReport {
++    private static final String ALIAS = "issue-report-v1";
++    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
++    // Volatile session only. No account, screen text, URL, key, or exception data.
++    private static final java.util.ArrayDeque<String> events = new java.util.ArrayDeque<>();
++    private static boolean diagnostics;
++    private static long last;
++    static synchronized void consent(boolean on) {
++        if (on != diagnostics) { events.clear(); last = 0; }
++        diagnostics = on;
++    }
++    public static synchronized void trace(String code) {
++        if (!diagnostics || code == null || !code.matches("A(0[1-9]|1[0-6])|E0[1-4]")) return;
++        long now = System.nanoTime() / 1000000;
++        if (last > 0 && now-last > 300000) { events.clear(); last = 0; }
++        if (events.size() >= 20) events.removeFirst();
++        events.addLast(code + "." + (last == 0 ? 0 : Math.min(60000, now-last)));
++        last = now;
++    }
++    static synchronized String snapshot() {
++        if (!diagnostics || System.nanoTime()/1000000-last > 300000) return "";
++        StringBuilder text = new StringBuilder();
++        for (String event : events) { if (text.length() > 0) text.append(","); text.append(event); }
++        return text.toString();
++    }
++    private final CheckBox attach;
++    private final Activity host;
++    private final EditText title, body;
++    private final TextView status;
++    private final AlertDialog dialog;
++    private String destination;
++    private String operation, previous;
++    private boolean sending;
++    private Button submit, settingsLink;
++
++    public static void add(Activity host, PopupMenu menu) {
++        menu.getMenu().add("Report an issue").setOnMenuItemClickListener(item -> { show(host); return true; });
++    }
++
++    public static Button menu(Activity host) {
++        Button trigger = new Button(host, null, android.R.attr.borderlessButtonStyle);
++        trigger.setText("⋮");
++        trigger.setTextSize(24);
++        trigger.setPadding(0,0,0,0);
++        trigger.setContentDescription("More options");
++        int width = Math.round(48 * host.getResources().getDisplayMetrics().density);
++        trigger.setMinWidth(width);
++        trigger.setMinimumWidth(width);
++        trigger.setMinHeight(width);
++        trigger.setMinimumHeight(width);
++        trigger.setFilterTouchesWhenObscured(true);
++        trigger.setOnClickListener(view -> {
++            PopupMenu popup = new PopupMenu(host, view, Gravity.END);
++            add(host, popup);
++            popup.show();
++        });
++        return trigger;
++    }
++
++    public static void show(Activity host) {
++        if (host.isFinishing() || host.isDestroyed()) return;
++        new IssueReport(host);
++    }
++
++    private IssueReport(Activity owner) {
++        host = owner;
++        // Retire the old encrypted draft without ever reading its contents.
++        IO.execute(() -> new AtomicFile(new File(owner.getNoBackupFilesDir(), ALIAS)).delete());
++        AlertDialog.Builder builder = new AlertDialog.Builder(host);
++        Context context = builder.getContext();
++        ScrollView scroll = new ScrollView(context);
++        LinearLayout form = new LinearLayout(context);
++        form.setOrientation(LinearLayout.VERTICAL);
++        int pad = Math.round(20 * context.getResources().getDisplayMetrics().density);
++        form.setPadding(pad,pad/2,pad,pad/2);
++        scroll.addView(form);
++        boolean dark = (context.getResources().getConfiguration().uiMode & 48) == 32;
++        int ink = dark ? 0xffe7f3f3 : 0xff172b35;
++        int muted = dark ? 0xffb4c8c8 : 0xff48606b;
++        int paper = dark ? 0xff16292e : 0xfffafcfc;
++        int teal = dark ? 0xff88dfd2 : 0xff006d68;
++        int line = dark ? 0xff465e61 : 0xffb5caca;
++        form.setPadding(pad,pad,pad,pad);
++        form.setBackgroundColor(paper);
++        TextView heading = new TextView(context);
++        heading.setText("Report an issue");
++        heading.setTextSize(24);
++        heading.setTextColor(ink);
++        heading.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
++        if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
++        form.addView(heading);
++        TextView note = new TextView(context);
++        note.setText("Leave out personal details and passwords. Closing clears this report.");
++        note.setTextColor(muted);
++        note.setTextSize(14);
++        note.setPadding(0,pad/3,0,pad);
++        form.addView(note);
++        body = field(form, "What went wrong?", 4000, true);
++        title = field(form, "Short title (optional)", 200, false);
++        for (EditText input : new EditText[]{body,title}) {
++            input.setTextColor(ink);
++            input.setHintTextColor(muted);
++            input.setTextSize(16);
++            input.setPadding(pad*2/3,pad*2/3,pad*2/3,pad*2/3);
++            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1,-2);
++            size.bottomMargin=pad/2;
++            input.setLayoutParams(size);
++            input.setBackground(surface(paper,line,pad));
++            input.setOnFocusChangeListener((v,on) -> v.setBackground(surface(paper,on ? teal : line,pad)));
++        }
++        Button settings = action(form,"Diagnostics  ＋",null);
++        settings.setBackgroundColor(paper);
++        settings.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
++        settings.setTextColor(teal);
++        LinearLayout options = new LinearLayout(context);
++        options.setOrientation(LinearLayout.VERTICAL);
++        options.setVisibility(View.GONE);
++        form.addView(options);
++        settings.setOnClickListener(v -> {
++            boolean show = options.getVisibility() != View.VISIBLE;
++            options.setVisibility(show ? View.VISIBLE : View.GONE);
++            settings.setText(show ? "Diagnostics  −" : "Diagnostics  ＋");
++        });
++        CheckBox optIn = new CheckBox(context);
++        optIn.setText("Remember the last 20 coded actions and errors for this session. No text or keys.");
++        optIn.setChecked(diagnostics);
++        optIn.setTextColor(ink);
++        options.addView(optIn);
++        attach = new CheckBox(context);
++        attach.setText("Include coded actions and timing in this report");
++        attach.setEnabled(!snapshot().isEmpty());
++        attach.setTextColor(ink);
++        options.addView(attach);
++        optIn.setOnCheckedChangeListener((b, checked) -> {
++            consent(checked);
++            if (!checked) attach.setChecked(false);
++            attach.setEnabled(checked && !snapshot().isEmpty());
++        });
++
++        Button setup = settingsLink = action(form,"Set up reports",null);
++        setup.setBackgroundColor(paper);
++        setup.setTextColor(teal);
++        setup.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
++        status = new TextView(context);
++        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
++        status.setText("Checking report settings…");
++        status.setTextColor(muted);
++        status.setTextSize(14);
++        status.setPadding(0,0,0,pad/2);
++
++        Button copy = submit = action(form,"Submit", v -> submitReport());
++        copy.setBackground(surface(teal,teal,pad));
++        copy.setTextColor(paper);
++        LinearLayout panel = new LinearLayout(context);
++        panel.setOrientation(LinearLayout.VERTICAL);
++        panel.setBackgroundColor(paper);
++        panel.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1f));
++        form.removeView(copy);
++        status.setPadding(pad,pad/3,pad,0);
++        panel.addView(status);
++        LinearLayout.LayoutParams footer = new LinearLayout.LayoutParams(-1,-2);
++        footer.setMargins(pad,pad/2,pad,pad/2);
++        panel.addView(copy,footer);
++        dialog = builder.setView(panel).setNegativeButton("Close",null).create();
++        dialog.setOnDismissListener(ignored -> {
++            previous = operation = null;
++            title.getText().clear();
++            body.getText().clear();
++        });
++        if (Build.VERSION.SDK_INT >= 26) scroll.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
++        if (Build.VERSION.SDK_INT >= 29) scroll.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
++        dialog.show();
++        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
++        setup.setVisibility(View.GONE);
++        copy.setEnabled(false);
++        IO.execute(() -> {
++            String preset = bundled(owner);
++            String saved = owner.getSharedPreferences("report-form",0).getString("link",null);
++            owner.runOnUiThread(() -> {
++                if (!dialog.isShowing()) return;
++                setup.setVisibility(preset == null ? View.VISIBLE : View.GONE);
++                configure(setup,copy,preset == null ? saved : preset);
++            });
++        });
++        setup.setOnClickListener(v -> editRoute(setup,copy));
++    }
++
++    private static android.graphics.drawable.GradientDrawable surface(int color, int border, int pad) {
++        android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
++        shape.setColor(color);
++        shape.setStroke(Math.max(1,pad/14),border);
++        shape.setCornerRadius(pad/2f);
++        return shape;
++    }
++
++    private EditText field(LinearLayout parent, String label, int limit, boolean multi) {
++        EditText field = new EditText(parent.getContext());
++        field.setHint(label);
++        field.setSaveEnabled(false);
++        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS |
++            (multi ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0));
++        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
++        field.setMinLines(multi ? 3 : 1);
++        field.setGravity(Gravity.TOP | Gravity.START);
++        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(limit)});
++        parent.addView(field);
++        return field;
++    }
++
++    private Button action(LinearLayout form, String label, View.OnClickListener listener) {
++        Button button = new Button(form.getContext());
++        button.setText(label);
++        button.setMinHeight(Math.round(48*form.getResources().getDisplayMetrics().density));
++        button.setAllCaps(false);
++        button.setFilterTouchesWhenObscured(true);
++        button.setOnClickListener(listener);
++        form.addView(button);
++        return button;
++    }
++
++    private void submitReport() {
++        if (sending || destination == null) return;
++        if (!dialog.isShowing() || !dialog.getWindow().getDecorView().hasWindowFocus()) return;
++        String detail = body.getText().toString().trim();
++        if (detail.isEmpty()) {
++            body.setError("Describe what went wrong first.");
++            body.requestFocus();
++            return;
++        }
++        String summary = title.getText().toString().trim();
++        if (summary.isEmpty()) {
++            String first = detail.split("[\r\n]",2)[0];
++            summary = first.substring(0,first.offsetByCodePoints(0,Math.min(80,first.codePointCount(0,first.length()))));
++        }
++        String trail = attach.isChecked() ? snapshot() : "";
++        try {
++            Uri route = Uri.parse(destination);
++            String path = route.getPath();
++            int split = path.indexOf('/',1);
++            String project = path.substring(split+1,path.indexOf("/-/issues/report"));
++            String endpoint = route.buildUpon().path(path.substring(0,split)+"/-/do/submitReport").fragment(null).build().toString();
++            JSONObject packet = new JSONObject().put("format","local.issue.v1").put("project",project)
++                .put("title",summary).put("body",detail).put("confidential",true);
++            if (!trail.isEmpty()) packet.put("trace", trail);
++            String content = endpoint + packet.toString();
++            if (!content.equals(previous)) {
++                operation = UUID.randomUUID().toString();
++                previous = content;
++            }
++            String id = operation;
++            String json = packet.put("operationId",id).toString();
++            busy(true);
++            status.setText("Submitting anonymously…");
++            IO.execute(() -> {
++                boolean accepted = send(endpoint,json,id);
++                host.runOnUiThread(() -> {
++                    if (!dialog.isShowing()) return;
++                    busy(false);
++                    if (accepted) {
++                        dialog.dismiss();
++                        Toast.makeText(host,"Report submitted",Toast.LENGTH_LONG).show();
++                    } else {
++                        status.setText("No confirmation. Check your connection and try again.");
++                        submit.setText("Retry");
++                    }
++                });
++            });
++        } catch (Exception failure) {
++            busy(false);
++            status.setText("Check report settings and try again.");
++        }
++    }
++
++    private void busy(boolean value) {
++        sending = value;
++        for (View field : new View[]{title,body,submit,settingsLink}) field.setEnabled(!value);
++        attach.setEnabled(!value && !snapshot().isEmpty());
++        submit.setText(value ? "Submitting…" : "Submit");
++    }
++
++    static boolean send(String endpoint, String json, String id) {
++        javax.net.ssl.HttpsURLConnection connection = null;
++        try {
++            connection = (javax.net.ssl.HttpsURLConnection)new java.net.URL(endpoint).openConnection();
++            connection.setInstanceFollowRedirects(false);
++            connection.setUseCaches(false);
++            connection.setConnectTimeout(8000);
++            connection.setReadTimeout(15000);
++            connection.setRequestMethod("POST");
++            connection.setDoOutput(true);
++            connection.setRequestProperty("X-App-Report","1");
++            connection.setRequestProperty("Accept","application/json");
++            connection.setRequestProperty("Content-Type","application/x-www-form-urlencoded; charset=UTF-8");
++            byte[] bytes = ("packet=" + java.net.URLEncoder.encode(json,"UTF-8")).getBytes(StandardCharsets.UTF_8);
++            connection.setFixedLengthStreamingMode(bytes.length);
++            try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
++            if (connection.getResponseCode() != 200) return false;
++            try (InputStream in = connection.getInputStream()) {
++                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
++                byte[] block = new byte[512];
++                for (int n; (n=in.read(block)) != -1;) {
++                    if (buffer.size()+n > 2048) return false;
++                    buffer.write(block,0,n);
++                }
++                JSONObject receipt = new JSONObject(buffer.toString("UTF-8"));
++                return Boolean.TRUE.equals(receipt.opt("accepted")) && id.equals(receipt.opt("operationId"));
++            }
++        } catch (Exception unavailable) { return false; }
++        finally { if (connection != null) connection.disconnect(); }
++    }
++
++    static boolean validRoute(String value) {
++        return value != null && value.matches("https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*){2,5}/-/issues/report(?:#[a-z][a-z0-9-]{0,31}\\.issue\\.v1)?");
++    }
++
++    private static String bundled(Context context) {
++        try (BufferedReader in = new BufferedReader(new InputStreamReader(
++                context.getAssets().open("report-endpoint.txt"), StandardCharsets.UTF_8))) {
++            String value = in.readLine();
++            return validRoute(value) && in.readLine() == null ? value : null;
++        } catch (IOException absent) { return null; }
++    }
++
++    private void configure(Button setup, Button copy, String value) {
++        destination = validRoute(value) ? value : null;
++        setup.setText(destination == null ? "Set up reports" : "Change destination");
++        copy.setEnabled(destination != null);
++        copy.setText("Submit");
++        status.setText(destination == null ? "Choose a destination to enable reports." :
++            "Anonymous · Confidential · " + Uri.parse(destination).getHost());
++    }
++
++    private void editRoute(Button setup, Button copy) {
++        EditText link = new EditText(host);
++        link.setHint("Paste your project setup link");
++        link.setSingleLine(true);
++        link.setSaveEnabled(false);
++        link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
++        if (Build.VERSION.SDK_INT >= 26) link.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
++        if (destination != null) link.setText(destination);
++        AlertDialog editor = new AlertDialog.Builder(host).setTitle("Report destination")
++            .setMessage("Use a trusted HTTPS setup link for this app. Only the link is saved.")
++            .setView(link).setPositiveButton("Save",null).setNegativeButton("Cancel",null)
++            .setNeutralButton("Remove",(d,i) -> {
++                host.getSharedPreferences("report-form",0).edit().clear().apply();
++                configure(setup,copy,null);
++            }).show();
++        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
++            String value = link.getText().toString().trim();
++            if (!validRoute(value)) {
++                link.setError("Paste the complete setup link, from your administrator.");
++                return;
++            }
++            host.getSharedPreferences("report-form",0).edit().putString("link",value).apply();
++            configure(setup,copy,value);
++            editor.dismiss();
++        });
++    }
++}
+diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
+index ec01f2a7f..e47ada666 100644
+--- a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
++++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
+@@ -325,6 +325,18 @@ class MainActivity : TauriActivity() {
+       }
+     }
+     onBackPressedDispatcher.addCallback(this, callback)
++    // Only the top-level client may open the native editor. It cannot set, send or read report data.
++    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
++      val origins = setOf("http://moqui-app.localhost", "http://moqui-shell.localhost")
++      androidx.webkit.WebViewCompat.addWebMessageListener(webView, "moquiIssueReport", origins) {
++          view, message, origin, top, _ ->
++        if (top && origin.toString().trimEnd('/') in origins && message.type == androidx.webkit.WebMessageCompat.TYPE_STRING &&
++            view.hasWindowFocus()) {
++          if (message.data == "open") IssueReport.show(this)
++          else if ((message.data?.length ?: 0) == 3) IssueReport.trace(message.data)
++        }
++      }
++    }
+   }
+ 
+   /** A server page's media plays in the background ([MediaPlayback]): the webview is not paused with the activity. */
+diff --git a/crates/moqui-mobile/src/bridge.js b/crates/moqui-mobile/src/bridge.js
+index 715de9c4f..1fa80c021 100644
+--- a/crates/moqui-mobile/src/bridge.js
++++ b/crates/moqui-mobile/src/bridge.js
+@@ -17,6 +17,20 @@
+     if (window.moquiDesktop || !(shell || appPage) || window.top !== window.self) return;
+     // the app's IPC is a web message listener (patches/README.md), which an old Android System WebView does not have:
+     // nothing the page asks of the app would be answered, so the page says why
++    // Send only fixed action codes to the session recorder. Never read input values or labels.
++    if (window.moquiIssueReport && typeof window.addEventListener === "function") {
++        const note = code => { try { window.moquiIssueReport.postMessage(code); } catch (_) {} };
++        window.addEventListener("click", event => {
++            if (!event.isTrusted) return;
++            const node = event.target?.closest?.("button,a,[role=button],[role=menuitem],summary");
++            if (!node || node.closest("input,textarea,[contenteditable=true],[data-no-analytics]")) return;
++            const code = node.getAttribute("data-action-code");
++            note(/^A0[4-9]$/.test(code) ? code : node.matches("a") ? "A02" : node.matches("summary,[role=menuitem]") ? "A03" : "A01");
++        }, true);
++        window.addEventListener("error", () => note("E01"), true);
++        window.addEventListener("unhandledrejection", () => note("E02"));
++        window.addEventListener("offline", () => note("E03"));
++    }
+     if (typeof window.ipc === "undefined") {
+         const tooOld = () => {
+             if (!document.body || document.getElementById("moqui-webview-too-old")) return;
+@@ -389,7 +403,7 @@
+         // hosts the account's server publishes, so the app asks the host for bounded ranges (full speed) for it
+         const mediaRelay = (url) => "/__moqui-app/media?url=" + encodeURIComponent(String(url || ""));
+         // pushDelivers: the chat's notifications come by FCM, not from the page's socket (plans/archive/Comms-Messaging.md §7.2 rule 7)
+-        window.moquiDesktop = Object.freeze({ socket, outbox, drafts, vault, notify, windowSeen, media, mediaRelay, links, pushDelivers: true, location,
++        window.moquiDesktop = Object.freeze({ savedReads: true, socket, outbox, drafts, vault, notify, windowSeen, media, mediaRelay, links, pushDelivers: true, location,
+             storageScope: String(page.storageScope || ""),
+             openInShell: (path) => ask("open_in_shell", { path: String(path || "") }),
+             openExternal: (url) => ask("open_external", { url: String(url || "") }),
+diff --git a/scripts/moq/desktop.sh b/scripts/moq/desktop.sh
+index be94e9d1a..618d3a228 100644
+--- a/scripts/moq/desktop.sh
++++ b/scripts/moq/desktop.sh
+@@ -366,6 +366,13 @@ task_android() {
+     case $command in dev | build) android_wry_patched "$app" ;; esac
+     # The shell the app embeds (its frontendDist), from the same files as the desktop's.
+     [ "$command" = init ] || stage_client_shell "$ROOT/target/mobile-shell"
++    # Standalone apps can go directly to their stored document. Load the account UI on demand.
++    if [ "$command" != init ] && [ -n "${MOQUI_SAVED_PAGES:-}" ]; then
++        local entry="$ROOT/target/mobile-shell/shell/index.html"
++        sed -e '/<script src="\/libs\/vue\//i\    <template id="account-scripts">' \
++            -e '/<\/body>/i\    </template><script src="/shell/js/launch.js"></script>' \
++            "$entry" > "$entry.tmp" && mv "$entry.tmp" "$entry" || die "could not stage standalone launch"
++    fi
+     # Optional trusted assets for a branded Android entry page, kept out of the shared shell.
+     if [ "$command" != init ] && [ -n "${MOQUI_ANDROID_SHELL:-}" ]; then
+         [ -f "$MOQUI_ANDROID_SHELL/index.html" ] || die "MOQUI_ANDROID_SHELL needs an index.html"
+--- a/crates/moqui-mobile/gen/android/app/proguard-rules.pro
++++ b/crates/moqui-mobile/gen/android/app/proguard-rules.pro
+@@ -115,3 +115,10 @@
+     public <init>(android.content.Context, androidx.work.WorkerParameters);
+     public static void start(android.content.Context);
+ }
++
++# The native runtime looks up this method by name and descriptor at startup.
++# Keep it even when the generated Tauri rules are absent from the build stage.
++-keep class org.moqui.mobile.TauriActivity {
++    public app.tauri.plugin.PluginManager getPluginManager();
++}
++-keepnames class app.tauri.plugin.PluginManager
+diff --git a/crates/moqui-mobile/src/commands.rs b/crates/moqui-mobile/src/commands.rs
+index 4b1b627af..559864e8e 100644
+--- a/crates/moqui-mobile/src/commands.rs
++++ b/crates/moqui-mobile/src/commands.rs
+@@ -1600,6 +1600,15 @@ pub(crate) async fn sim_call_log(
+     sim_command(app, webview, nonce, args, crate::sim::call_log).await
+ }
+ 
++/// `/Copernicus_DSM_COG_10_N45_00_E010_00_DEM/Copernicus_DSM_COG_10_N45_00_E010_00_DEM.tif`: one GLO-30 file.
++fn is_dem_path(path: &str) -> bool {
++    let mut parts = path.trim_start_matches('/').split('/');
++    let (Some(dir), Some(file), None) = (parts.next(), parts.next(), parts.next()) else { return false };
++    let name = dir.strip_prefix("Copernicus_DSM_COG_10_").and_then(|r| r.strip_suffix("_DEM"));
++    file.strip_suffix(".tif") == Some(dir)
++        && name.is_some_and(|n| n.len() == 14 && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
++}
++
+ /// Download public Overture catalog JSON or bounded ranges of geographic data.
+ /// Only the signed app shell can request this. Never forward account headers or cookies.
+ #[tauri::command]
+@@ -1619,6 +1628,8 @@ pub(crate) async fn overture_read(
+         "stac.overturemaps.org".to_string(),
+         "overturemaps-us-west-2.s3.us-west-2.amazonaws.com".to_string(),
+         "overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com".to_string(),
++        // Copernicus GLO-30 elevation tiles: byte ranges of one 1° file, for a region's elevation size and download.
++        "copernicus-dem-30m.s3.amazonaws.com".to_string(),
+     ];
+     let parsed = crate::web::allowed_url(&url, &hosts)?;
+     if parsed.query().is_some() || parsed.fragment().is_some() {
+@@ -1635,7 +1646,8 @@ pub(crate) async fn overture_read(
+                     || (domain == hosts[2]
+                         && parsed.path().starts_with("/tiles/")
+                         && matches!(parsed.path_segments().and_then(|mut p| p.next_back()),
+-                            Some("transportation.pmtiles" | "base.pmtiles" | "places.pmtiles" | "addresses.pmtiles")))) =>
++                            Some("transportation.pmtiles" | "base.pmtiles" | "places.pmtiles" | "addresses.pmtiles")))
++                    || (domain == hosts[3] && is_dem_path(parsed.path()))) =>
+         {
+             vec![("range".to_string(), format!("bytes={a}-{}", b - 1))]
+         }
+diff --git a/crates/moqui-mobile/src/commands_tests.rs b/crates/moqui-mobile/src/commands_tests.rs
+index 962465835..a56c2685e 100644
+--- a/crates/moqui-mobile/src/commands_tests.rs
++++ b/crates/moqui-mobile/src/commands_tests.rs
+@@ -237,3 +237,12 @@ fn the_call_notification_offers_mute_by_the_microphone() {
+     assert_eq!(super::call_notice(false, true, true), "none");
+     assert_eq!(super::call_notice(true, true, false), "none");
+ }
++
++#[test]
++fn dem_paths_are_one_glo30_file() {
++    let ok = "/Copernicus_DSM_COG_10_N45_00_E010_00_DEM/Copernicus_DSM_COG_10_N45_00_E010_00_DEM.tif";
++    assert!(super::is_dem_path(ok));
++    assert!(!super::is_dem_path("/Copernicus_DSM_COG_10_N45_00_E010_00_DEM/other.tif"));
++    assert!(!super::is_dem_path("/Copernicus_DSM_COG_10_N45_00_E010_00_DEM/Copernicus_DSM_COG_10_N45_00_E010_00_DEM.tif/x"));
++    assert!(!super::is_dem_path("/a/b.tif"));
++}
+diff --git a/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml b/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
+index d099592ee..1aefe8ae1 100644
+--- a/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
++++ b/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
+@@ -9,6 +9,9 @@
+     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
++    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
++    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+     <!-- A call keeps its microphone and camera when the app is left (CallService, plans/archive/Comms-Messaging.md §8.2). -->
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+@@ -137,6 +140,11 @@
+         android:label="${appLabel}"
+         android:theme="@style/Theme.moqui_mobile"
+         android:usesCleartextTraffic="${usesCleartextTraffic}">
++        <service android:name="org.moqui.mobile.MapTransfer" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync" />
++        <service android:name="org.moqui.mobile.MapGuide" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="location" />
++        <receiver android:name="org.moqui.mobile.MapBoot" android:exported="false">
++            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
++        </receiver>
+         <!-- The WebView sends Google no metrics of this app, even on a phone whose owner allows usage reports
+             (SEC-CLI-123). -->
+         <meta-data

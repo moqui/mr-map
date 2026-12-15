@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic accounts for PeopleSearch.spec.js. Test Other has its name on its Person only; Test Client is external. -->
+<entity-facade-xml type="test">
+    <mantle.party.Party partyId="MAP_PPL_FRIEND" partyTypeEnumId="PtyPerson"/>
+    <mantle.party.Person partyId="MAP_PPL_FRIEND" firstName="Test" lastName="Friend"/>
+    <mantle.party.Party partyId="MAP_PPL_OTHER" partyTypeEnumId="PtyPerson"/>
+    <mantle.party.Person partyId="MAP_PPL_OTHER" firstName="Test" lastName="Other"/>
+    <moqui.security.UserAccount userId="MAP_PPL_SHARER" username="map.people.sharer" userFullName="Test Sharer"
+            emailAddress="test.sharer@example.invalid"/>
+    <moqui.security.UserAccount userId="MAP_PPL_FRIEND" username="map.people.friend" userFullName="Test Friend"
+            emailAddress="test.friend@example.invalid" partyId="MAP_PPL_FRIEND"/>
+    <moqui.security.UserAccount userId="MAP_PPL_OTHER" username="map.people.other"
+            emailAddress="test.other@example.invalid" partyId="MAP_PPL_OTHER"/>
+    <moqui.security.UserAccount userId="MAP_PPL_CLIENT" username="map.people.client" userFullName="Test Client"
+            emailAddress="test.client@example.invalid"/>
+    <moqui.security.UserGroupMember userGroupId="MAPS_USERS" userId="MAP_PPL_SHARER" fromDate="2020-01-01 00:00:00"/>
+    <moqui.security.UserGroupMember userGroupId="MAPS_USERS" userId="MAP_PPL_FRIEND" fromDate="2020-01-01 00:00:00"/>
+    <moqui.security.UserGroupMember userGroupId="MAPS_USERS" userId="MAP_PPL_OTHER" fromDate="2020-01-01 00:00:00"/>
+    <moqui.security.UserGroup userGroupId="MAP_PPL_EXTERNAL" description="Map people search: external users"/>
+    <moqui.security.UserGroupPermission userGroupId="MAP_PPL_EXTERNAL" userPermissionId="EXTERNAL_USER" fromDate="2020-01-01 00:00:00"/>
+    <moqui.security.UserGroupMember userGroupId="MAP_PPL_EXTERNAL" userId="MAP_PPL_CLIENT" fromDate="2020-01-01 00:00:00"/>
+</entity-facade-xml>

@@ -5,10 +5,11 @@
     <transition name="people" read-only="true">
         <actions><script><![CDATA[
             const term = String(ec.web.parameters.term || '').trim()
-            const found = term.length < 2 ? {} : ec.service.sync().name('org.moqui.comms.CommsServices.search#Users')
+            // the same people search as Share my location (PeopleServices.find#SharePeople)
+            const found = term.length < 2 ? {} : ec.service.sync().name('mr.map.PeopleServices.find#SharePeople')
                 .parameters({term, limit: 12}).call() || {}
-            ec.web.sendJsonResponse(Array.from(found.userList || []).filter(u => u.id !== ec.user.userId)
-                .map(u => ({value: u.id, label: u.label})))
+            ec.web.sendJsonResponse(Array.from(found.people || [])
+                .map(u => ({value: u.value, label: u.note ? u.label + ' · ' + ec.l10n.localize(u.note) : u.label})))
         ]]></script></actions>
         <default-response type="none"/>
     </transition>

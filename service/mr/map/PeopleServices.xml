@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<services xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-service-definition.xsd">
+    <service verb="find" noun="SharePeople" allow-remote="false">
+        <description>The people the signed-in user may share their location with or invite to a circle, by part of a
+            first name, last name, nickname, username or email address (UserAccount and the account's mantle Person),
+            ignoring case and accents, with one spelling mistake allowed in each word of four letters or more. Each person
+            {value (the userId), label, note (In your circle, Contact or In a chat with you, when the person is one)}, the
+            caller's circle members first, then their direct chats, then their other rooms, then the rest; the best match
+            first in each. The chat directory's reach rule holds (SEC-COM-01, as CommsServices.search#Users): no external
+            user, no one a chat-target provider refuses, and for an external caller no one outside their rooms. Never the
+            caller, a disabled, ended, system or display account. No email address or username is answered but as the
+            label of an account with no name. reasonCode: notSignedIn (people empty), shortTerm (under 2 letters), noMatch
+            (nobody found); a failed reach check is an error, never an empty list (PeopleSearch.js).</description>
+        <in-parameters>
+            <parameter name="term"/>
+            <parameter name="limit" type="Integer" default="12"/>
+        </in-parameters>
+        <out-parameters>
+            <parameter name="people" type="List"/>
+            <parameter name="reasonCode"/>
+        </out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/PeopleSearch.js').execute('findSharePeople', context))</script></actions>
+    </service>
+</services>

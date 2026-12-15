@@ -13,11 +13,18 @@ phrases = {
     'back':'Make a U turn.', 'slightLeft':'Bear left.', 'slightRight':'Bear right.',
     'ahead':'In fifty meters,', 'end':'End of the mapped route. Check the destination pin.',
     'lost':'Off route. Check your position.', 'reroute':'Route updated.',
-    'pause':'Guidance paused. Waiting for a more accurate position.'
+    'pause':'Guidance paused. Waiting for a more accurate position.',
+    'onRoute':'Back on route.',
+    'ahead100':'In one hundred meters,', 'ahead200':'In two hundred meters,',
+    'ahead300':'In three hundred meters,', 'ahead500':'In five hundred meters,', 'ahead1000':'In one kilometer,'
 }
 voice = PiperVoice.load(sys.argv[1])
-bank = {}
+# Keep the cues already in the bank. Add only the missing ones.
+out = Path(sys.argv[2])
+bank = json.loads(out.read_text()) if out.exists() else {}
 for key, phrase in phrases.items():
+    if key in bank:
+        continue
     data = io.BytesIO()
     with wave.open(data, "wb") as wav:
         voice.synthesize_wav(phrase, wav)

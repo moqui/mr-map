@@ -1,5 +1,7 @@
 <process-story title="Choose a stop">
     <description>A traveler needs a suitable stop along the planned trip.</description>
+    <activity id="anear" actors="Traveler"><action>searches the visible map for a trail, trailhead, category or business name using local data first, then missing tiles</action></activity>
+    <activity id="amove" actors="Traveler"><action>moves the map, repeats the search and selects a matching pin or list entry for directions</action></activity>
     <activity id="a6fyb" actors="Traveler"><action>finds nearby places open on arrival that meet accessibility needs</action></activity>
     <activity id="ay8cu" actors="Traveler"><action>checks entrances, floors, photos, prices, ratings and menus</action></activity>
     <activity id="aj7rk" actors="Traveler"><action>contacts the business or reserves a time</action></activity>

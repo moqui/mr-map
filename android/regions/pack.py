@@ -47,6 +47,16 @@ def records(name):
                 yield row, geom
 
 result = {'release':release, 'land':[], 'roads':[], 'edges':[], 'places':[]}
+# The water kinds of android/offline/download.js waterKind.
+WATER_KINDS = {'spring':'spring','hot_spring':'hot spring','stream':'stream','river':'river','lake':'lake','oxbow':'lake',
+    'lagoon':'lake','pond':'pond','reservoir':'reservoir','basin':'reservoir','water_storage':'reservoir','waterfall':'waterfall',
+    'canal':'canal','ditch':'ditch','drain':'drain','water':'water'}
+POINT_WATER = {'spring','seasonal spring','hot spring','waterfall'}
+def water_kind(r):
+    if r.get('subtype') in ('ocean','human_made','wastewater'): return None
+    kind = WATER_KINDS.get(r.get('class')) or WATER_KINDS.get(r.get('subtype'))
+    if kind and r.get('is_intermittent') and kind in ('stream','river','spring','lake','pond'): kind = 'seasonal ' + kind
+    return kind
 if custom:
     if metadata.get("includeAddresses") and not metadata.get("networkOnly"):
         notices = (Path(__file__).resolve().parents[1]/"offline/credits.txt").read_text()
@@ -58,37 +68,74 @@ for theme in ([] if network_only else ['land_use','water','building']):
         typ = r.get('class')
         if theme == 'land_use' and typ not in ['park','garden','grass','flowerbed','plaza','pedestrian']: continue
         key = 'square' if typ in ['plaza','pedestrian'] else theme
+        kind = water_kind(r) if theme == 'water' else None
+        name = (r.get('names') or {}).get('primary') if isinstance(r.get('names'), dict) else r.get('names.primary')
         area = g.intersection(region).simplify(.000008)
         for part in getattr(area,'geoms',[area]):
             if part.geom_type == 'Polygon':
                 result['land'].append([key,points(part.exterior),*[points(h) for h in part.interiors]])
+            elif part.geom_type == 'LineString' and kind:
+                result.setdefault('waterways', []).append([kind, name or '', points(part)])
+            elif part.geom_type == 'Point' and kind and (name or kind in POINT_WATER):
+                x, y = points(part)[0]
+                result['places'].append([name or kind.capitalize(), kind, x, y])
+        # As android/offline/download.js: named water is searchable by its kind.
+        if kind and name and not area.is_empty and g.geom_type != 'Point':
+            x, y = points(area.representative_point())[0]
+            result['places'].append([name, kind, x, y])
+
+# Organic Maps' pedestrian classes (routing_common/pedestrian_model.cpp, AllAllowed), in Overture names.
+WALK_CLASSES = {'footway','pedestrian','path','track','living_street','service','unclassified','residential',
+    'tertiary','unknown','cycleway','secondary','steps','primary','trunk','bridleway'}
+def surface(r):
+    best, span = '', -1
+    for s in r.get('road_surface') or []:
+        a, b = s.get('between') or [0, 1]
+        if b-a > span and s.get('value'):
+            best, span = s['value'], b-a
+    return best
 
 nodes={}
 def node(item):
     return nodes.setdefault(item['connector_id'],len(nodes))
+w0,s0,e0,n0 = bounds
+reach = box(w0-2500/scale, s0-2500/111110, e0+2500/scale, n0+2500/111110)
+inner = box(w0+300/scale, s0+300/111110, e0-300/scale, n0-300/111110)
+named = set()
+result['connectors'] = []
+def connect(item, xy):
+    from shapely import Point
+    i = node(item)
+    if i not in named and not inner.contains(Point(*xy[:2])) and len(item['connector_id']) <= 64:
+        named.add(i)
+        result['connectors'].append([i, item['connector_id']])
+    return i
 for r,line in records('segment'):
     if r['subtype'] != 'road' or line.geom_type!='LineString': continue
     name=(r['names'] or {}).get('primary') or ''
     result['roads'].append([r['class'],name,points(line)])
-    # Include shared trails only when an unconditional rule permits walking on the full segment.
-    shared = custom and r['class']=='cycleway' and any(
+    # The same walking rules as android/offline/download.js: every class a person may walk, after access rules.
+    permit = any(
         rule['access_type'] in ('allowed','designated') and not rule.get('between')
         and 'foot' in ((rule['when'] or {}).get('mode') or [])
         and not any(value for key,value in (rule['when'] or {}).items() if key!='mode')
         for rule in r['access_restrictions'] or [])
-    if not shared and r['class'] not in ['residential','footway','steps','pedestrian','path','unclassified','tertiary']:continue
-    if r['prohibited_transitions'] or any('is_indoor' in f['values'] for f in r['road_flags'] or []):continue
+    if not permit and (r['class'] or 'unknown') not in WALK_CLASSES:continue
+    if any('is_indoor' in f['values'] for f in r['road_flags'] or []):continue
     directions={'forward','backward'}
     for rule in r['access_restrictions'] or []:
         when=rule['when'] or {}
+        if set(when.get('using') or []) & {'at_destination','as_customer'}:continue
         if rule['access_type']=='denied' and (not when.get('mode') or 'foot' in when.get('mode')):
             if when.get('heading'): directions.discard(when.get('heading'))
             else: directions.clear()
     if not directions: continue
     links=sorted(r['connectors'] or [],key=lambda c:c['at'])
     for a,b,part in split_edges(line,links):
-        if not region.covers(part):continue
-        result['edges'].append([node(a),node(b),int('forward' in directions)+2*int('backward' in directions),name or r['class'],points(part)])
+        # As android/offline/download.js: keep up to 2.5 km past the edge and name border connectors.
+        if not reach.covers(part):continue
+        result['edges'].append([connect(a,part.coords[0]),connect(b,part.coords[-1]),int('forward' in directions)+2*int('backward' in directions),name or r['class'],points(part),
+            [r['class'] or 'unknown',r.get('subclass') or '',surface(r)]])
 
 seen=set()
 if custom:
@@ -99,7 +146,7 @@ if custom:
         key=(name.casefold(),int(x/300),int(y/300))
         if key in seen: continue
         seen.add(key)
-        result['places'].append([name, 'Path' if kind in ('footway','path','cycleway') else 'Road',x,y])
+        result['places'].append([name, 'Path' if kind in ('footway','path','cycleway','track','bridleway') else 'Road',x,y])
     seen.clear()
 themes = ['address','place'] if not network_only else (['address'] if metadata.get('includeAddresses') else [])
 for theme in themes:
@@ -117,7 +164,13 @@ for theme in themes:
             category=(r['basic_category'] or 'Place').replace('_',' ').capitalize()
         if not title or (title.casefold(),x,y) in seen:continue
         seen.add((title.casefold(),x,y))
-        result['places'].append([title,category,x,y])
+        place=[title,category,x,y]
+        if theme=='address' and 'postcode' in r:
+            levels=[v.get('value') or '' for v in r.get('address_levels') or []]
+            place.append([r.get('street') or '',r.get('number') or '',r.get('unit') or '',
+                          r.get('postal_city') or (levels[-1] if len(levels)>1 else ''),
+                          levels[0] if levels else '',r.get('postcode') or '',r.get('country') or ''])
+        result['places'].append(place)
 print({k:len(v) for k,v in result.items()},Counter(p[1] for p in result['places']).most_common(4))
 if not result['edges'] or not result['places']:
     raise ValueError('No walking graph or search entries in this area')

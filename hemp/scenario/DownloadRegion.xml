@@ -1,7 +1,11 @@
 <test-scenario story="story/DownloadRegion">
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterPostal.spec.js"/>
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterStream.spec.js"/>
     <description>The client fixture in webroot/test/client/ShellMapsOffline.spec.js covers the shell. Repeat on a disconnected phone for release.</description>
+    <step id="czoom"><text>Zoom beyond installed streets while viewing nearby trails. Reopen cached tiles without a connection. Select a larger offline square.</text><link type="tests" ref="story/DownloadRegion#ad4ct"/></step>
+    <step id="cd0ct"><text>Search for a city offline. Select a neighborhood. Cancel the download. Check that existing maps are unchanged.</text><link type="tests" ref="story/DownloadRegion#ad4ct"/></step>
     <step id="cd1dl"><text>Download a region. Check progress, installed revision and size.</text><link type="tests" ref="story/DownloadRegion#ad5dl"/></step>
     <step id="cd2op"><text>Disable networking. Restart the app. Open the installed region without a catalog request.</text><link type="tests" ref="story/DownloadRegion#ad8op"/></step>
-    <step id="cd3sr"><text>Search for an address and coordinates. Reject points outside the region. Save a place and find it once before synchronization.</text><link type="tests" ref="story/DownloadRegion#ad9sr"/></step>
+    <step id="cd3sr"><text>Search by name and full postal address. Reject a conflicting direction, unit, city or ZIP. Check coordinates. Reject points outside the region. Save a place and find it once before synchronization.</text><link type="tests" ref="story/DownloadRegion#ad9sr"/></step>
     <step id="cd4rm"><text>Remove the region. Verify its files and results disappear from the device.</text><link type="tests" ref="story/DownloadRegion#ad7rm"/></step>
 </test-scenario>

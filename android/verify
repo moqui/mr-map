@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import zipfile
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("candidate", type=Path)
@@ -52,6 +53,24 @@ def inspect(path):
 
 
 code, version = inspect(args.candidate)
+voice = Path(__file__).resolve().parent / "voice"
+with zipfile.ZipFile(args.candidate) as archive:
+    for name in ("engine","regions","stream","reader","download","tiles","dem","transfer"):
+        source = (voice if name=="transfer" else voice.parent/"offline") / (name+".js")
+        if archive.read("assets/transfer/" + name + ".js") != source.read_bytes():
+            parser.error(f"Wrong download worker asset {name}")
+    files = ["SHA256SUMS", "DIRECTIONS.sha256"]
+    for line in (line for manifest in files for line in (voice / manifest).read_text().splitlines()):
+        digest, name = line.split()
+        with archive.open("assets/" + name) as model:
+            if hashlib.file_digest(model, "sha256").hexdigest() != digest:
+                parser.error(f"Wrong voice asset {name}")
+    for notice in (voice / "licenses").iterdir():
+        if archive.read("assets/licenses/" + notice.name) != notice.read_bytes():
+            parser.error(f"Wrong voice notice {notice.name}")
+    for abi in ("arm64-v8a", "x86_64"):
+        for library in ("libsherpa-onnx-jni.so", "libmoqui_mobile.so"):
+            archive.getinfo(f"lib/{abi}/{library}")
 if args.previous:
     previous_code, previous_version = inspect(args.previous)
     if code <= previous_code or version <= previous_version:

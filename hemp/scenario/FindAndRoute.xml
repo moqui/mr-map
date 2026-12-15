@@ -1,10 +1,19 @@
 <test-scenario story="story/FindAndRoute">
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterJourney.spec.js"/>
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterMap.spec.js"/>
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterAreas.spec.js"/>
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterStream.spec.js"/>
     <description>Open the starter map on a fresh install without a server. Confirm its coverage before routing.</description>
+    <step id="cfix"><text>Open offline. Allow a fresh location fix. Open nearby installed streets or show the regional overview. Deny permission and verify manual search.</text><link type="tests" ref="story/FindAndRoute#ar1sr"/></step>
     <step id="cflor"><text>Find Via dei Fossi 51 in Florence offline. Search for Caffè Gilli. Select each endpoint on the same map.</text><link type="tests" ref="story/FindAndRoute#ar2mt"/></step>
-    <step id="cwalk"><text>Calculate a walk between reachable entrances. Follow connected segments only. Refuse a route outside the installed area.</text><link type="tests" ref="story/FindAndRoute#ar4pf"/></step>
+    <step id="carea"><text>From Florence, search Utah offline. Check the listed Provo coverage. Open that map and find an address in Columbia, Missouri.</text><link type="tests" ref="story/FindAndRoute#ar2mt"/></step>
+    <step id="cview"><text>Pan and zoom out on a phone. Keep the map in view. For an unknown place, show offline coverage and let the traveler close results.</text><link type="tests" ref="story/FindAndRoute#ar3nf"/></step>
+    <step id="cgps"><text>Choose a destination first. Request directions from GPS. Deny permission and choose a start manually without losing the destination.</text><link type="tests" ref="story/FindAndRoute#ar4pf"/></step>
+    <step id="cwalk"><text>Calculate a walk between reachable entrances. Follow connected segments only. Check saved networks beyond the visible map. Confirm the mapped endpoint before guidance if it stops short.</text><link type="tests" ref="story/FindAndRoute#ar4pf"/></step>
     <step id="croads"><text>Walk Cottonwood Lane and West Stewart Road in both directions with no network. Check the endpoints.</text><link type="tests" ref="story/FindAndRoute#ar4pf"/></step>
     <step id="ctrail"><text>Walk the Provo River Parkway and MKT Trail samples both ways. Exclude segments without walking access.</text><link type="tests" ref="story/FindAndRoute#ar4pf"/></step>
     <step id="cvoice"><text>Hear the advance notice and turn once each. Mute speech. Test foreground and locked screen separately.</text><link type="tests" ref="story/FindAndRoute#ar7tn"/></step>
     <step id="cmiss"><text>Reject poor fixes. After repeated accurate off-route fixes, recalculate or show that no route exists.</text><link type="tests" ref="story/FindAndRoute#ar8rr"/></step>
-    <step id="cfind"><text>Keep typing local. Choose online search explicitly. Route to a result and check destination history offline.</text><link type="tests" ref="story/FindAndRoute#ar1sr"/></step>
+    <step id="cfind"><text>Keep typing local. Read missing tiles when streaming is enabled. Keep the query on the device. Route to a result and check destination history offline.</text><link type="tests" ref="story/FindAndRoute#ar1sr"/></step>
+    <step id="cjour"><text>Preview the walking route in perspective. Pause, switch to 2D and return without changing the actual GPS position.</text><link type="tests" ref="story/FindAndRoute#ar4pf"/></step>
 </test-scenario>

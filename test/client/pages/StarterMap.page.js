@@ -6,6 +6,11 @@ test("Start offline, find an address and walk to a café on the real Florence st
         observer.observe(field,{childList:true,subtree:true});
     });
     assert.ok(get("canvas"),field.textContent);
+    assert.ok(window.startupFix?.options.enableHighAccuracy);
+    assert.equal(window.startupFix.options.maximumAge,0);
+    await window.startupFix.success({coords:{latitude:43.77,longitude:11.25,accuracy:5}});
+    assert.equal(get("h2").textContent,"My location");
+    assert.ok(get(".content").textContent.includes("43.77000, 11.25000"));
     field.style.width="390px"; field.style.height="844px";
     window.dispatchEvent(new Event("resize"));
     await new Promise(requestAnimationFrame);
@@ -15,10 +20,15 @@ test("Start offline, find an address and walk to a café on the real Florence st
     assert.ok(get("nav").getBoundingClientRect().right<=390);
     find("Via dei Fossi 51, Firenze");
     assert.ok(get(".item").textContent.toLowerCase().includes("via dei fossi 51"));
-    click("pick0");click("start");find("Caffè Gilli");
+    click("pick0");assert.ok(!get('[data-act="start"]'));find("Caffè Gilli");
     assert.ok(get(".item").textContent.includes("Gilli"));
-    click("pick0");click("walk");
+    click("pick0");click("directions");find("Via dei Fossi 51");click("pick0");
     assert.ok(get('[data-act="steps"]'),field.textContent);
+    click("clear");
+    find("Via dei Fossi 51");click("pick0");
+    assert.ok(get(".content").textContent.includes("straight line"));
+    click("route-from");find("Caffè Gilli");click("pick0");
+    assert.ok(get('[data-act="guide"]'),field.textContent);
     click("steps");
     assert.ok(field.querySelectorAll(".item").length>1);
     assert.deepEqual(window.requests,["/shell/start/florence.json"]);
@@ -97,12 +107,12 @@ test("Guide a left turn once and distinguish loss of GPS from a missed turn",()=
 test("Decode the offline voice bank and check every cue",async()=>{
     const clips=await (await loadAsset("/files/component/mr-map/android/offline/voice.json")).json();
     const ctx=new OfflineAudioContext(1,22050,22050);
-    for(const key of ["start","ahead","left","right","slightLeft","slightRight","back","straight","end","pause","lost","reroute"]){
+    for(const key of ["start","ahead","left","right","slightLeft","slightRight","back","straight","end","pause","lost","reroute","onRoute","ahead100","ahead200","ahead300","ahead500","ahead1000"]){
         const audio=await ctx.decodeAudioData(Uint8Array.from(atob(clips[key]),c=>c.charCodeAt(0)).buffer);
         assert.ok(audio.duration>0.25 && audio.getChannelData(0).some(n=>Math.abs(n)>0.05),key);
     }
 });
-test("A used destination stays in history until cleared. Online search requires an explicit action",async()=>{
+test("A used destination stays in history until cleared. Search keeps the query on the device",async()=>{
     const field=document.getElementById("field");
     const get=s=>field.querySelector(s);
     const click=key=>get('[data-act="'+key+'"]').click();
@@ -113,7 +123,7 @@ test("A used destination stays in history until cleared. Online search requires 
         const clear=get('[data-act="clear"]');
         if(clear)clear.click();
         const find=q=>{get("input").value=q;get("input").dispatchEvent(new Event("input"));};
-        find("Via dei Fossi 51");click("pick0");click("start");find("Caffè Gilli");click("pick0");click("walk");
+        find("Via dei Fossi 51");click("pick0");assert.ok(!get('[data-act="start"]'));find("Caffè Gilli");click("pick0");click("directions");find("Via dei Fossi 51");click("pick0");
         click("saved");click("history");
         assert.ok(get(".item").textContent.includes("Gilli"));
         window.confirm=()=>true;
@@ -122,19 +132,13 @@ test("A used destination stays in history until cleared. Online search requires 
         click("close");
         let calls=0;
         window.moquiDesktop={state:async()=>({signedIn:true})};
-        window.moqui={request:async(path,options)=>{
-            calls++;
-            assert.equal(path,"/apps/maps/Browse/search");
-            assert.equal(options.params.q,"Example address");
-            return {json:{results:[{kind:"geocoder",label:"Example address result",lat:43.77,lon:11.25}]}};
-        }};
-        const input=get("input");
-        input.value="Example address";input.dispatchEvent(new Event("input"));
-        assert.equal(calls,0);
-        click("online");
+        window.moqui={request:async()=>{calls++;}};
+        find("Example address");
+        assert.ok(!get('[data-act="server-search"],[data-act="online"]'));
+        get("form").dispatchEvent(new Event("submit",{cancelable:true}));
+        click("close");
         await new Promise(requestAnimationFrame);
-        assert.equal(calls,1);
-        assert.ok(get(".item").textContent.includes("Example address result"));
+        assert.equal(calls,0);
     }finally{
         window.moquiDesktop=oldHost;window.moqui=oldMoqui;window.confirm=oldConfirm;
     }
@@ -198,7 +202,7 @@ test("One GPS jump to a parallel return leg cannot skip the first turn", () => {
 })
 for (const [fault, shape] of [
     ["a disconnected junction", [[600, 100], [700, 100]]],
-    ["a detour outside the region", [[300, 100], [400, -100], [700, 100]]]
+    ["a detour more than 3 km outside the region", [[300, 100], [400, -3100], [700, 100]]]
 ]) test("Reject a replacement with " + fault + " and retain the installed map", async () => {
     const pack = {
         region: {name: "Sample", bounds: [0, 0, 0.01, 0.01], scale: 111320 * Math.cos(0.005 * Math.PI / 180), credits: "Test"},
@@ -273,11 +277,37 @@ test("A local speech model reads street names, drops cancelled previews and neve
         await walkGuide.say("preview", step)
         assert.equal(played.length, 3)
         assert.ok(played[2] !== played[0], "A missing model uses the packaged cue")
+        let message
+        window.localDirections={postMessage(value){
+            message=value
+            this.onmessage({data:value.split(":")[0]+":"+clips.start})
+        }}
+        await walkGuide.enable()
+        assert.equal(await walkGuide.say("preview", {...step,metres:120}),"generated")
+        assert.ok(message.endsWith(":Turn left onto Main Street. Continue for one hundred twenty meters."),message)
         assert.deepEqual(external, [])
     } finally {
         walkGuide.reset()
+        delete window.localDirections
         Object.assign(window, {fetch, moquiDesktop, moqui})
         AudioContext.prototype.resume = resume
         Object.assign(AudioBufferSourceNode.prototype, {start, stop})
     }
+})
+
+test("Open a shared point inside the walking map without saving the other person's position",async()=>{
+    const field=document.getElementById("field")
+    const historyKey="map.device.pins.v1.destinations",before=localStorage.getItem(historyKey)
+    field.hidden=true
+    window.walkToSharedPoint({lat:43.772,lon:11.255,label:"Example person"})
+    assert.ok(!field.hidden)
+    assert.ok(field.querySelector(".content").textContent.includes("Example person"))
+    window.startupFix.error({code:1})
+    assert.ok(!field.querySelector('[data-act="start"]'))
+    window.walkToSharedPoint({lat:0,lon:0,label:"Another point"})
+    assert.ok(field.querySelector(".content").textContent.includes("Another point"))
+    assert.ok(field.querySelector('[data-act="route-gps"]'))
+    window.startupFix.error({code:1})
+    assert.ok(!field.querySelector('[data-act="guide"]'))
+    assert.equal(localStorage.getItem(historyKey),before)
 })

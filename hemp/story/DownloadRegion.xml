@@ -14,16 +14,17 @@ along with this software (see the LICENSE.md file). If not, see
 -->
 <process-story title="Download a Region" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
         xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-hemp.xsd">
-    <description>Regions as Organic Maps has them: a fixed catalog, built once, downloaded by each person who wants it
+    <description>Choose a prepared map or a neighborhood centered on a city, a coordinate or the current position
         (plans/initial-design.md §5.8).</description>
     <activity id="ad1rl" actors="OvertureMapsFoundation"><action>publishes a monthly release</action></activity>
     <activity id="ad2im" actors="MapAdministrator"><action>records the import of a region of the catalog from one release</action></activity>
     <activity id="ad3rv" actors="MapAdministrator"><action>reviews the import's counts, licenses and route checks before it is made active</action></activity>
     <break/>
     <activity id="ad4ls" actors="Traveler"><action>reviews the regions, each with its size and release</action></activity>
+    <activity id="ad4ct" actors="Traveler"><action>browses streamed streets, chooses the center and size of a section and reviews data use before downloading</action></activity>
     <activity id="ad5dl" actors="Traveler"><action>records the download of a region to the phone</action></activity>
     <activity id="ad8op" actors="Traveler"><condition>After restarting without service</condition><action>opens a downloaded region from the device</action></activity>
-    <activity id="ad9sr" actors="Traveler"><action>finds an address, coordinates and a newly saved place within that region without a connection</action></activity>
+    <activity id="ad9sr" actors="Traveler"><action>checks the street, house number, unit and postal area of an address, then finds coordinates and a newly saved place within that region without a connection</action></activity>
     <activity id="ad6up" actors="Traveler"><condition>When a newer release is active</condition><action>records the update of all downloaded regions together</action></activity>
     <activity id="ad7rm" actors="Traveler"><action>records the removal of a region from the phone</action></activity>
 </process-story>

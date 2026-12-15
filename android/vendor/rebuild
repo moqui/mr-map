@@ -11,3 +11,6 @@ cd "$work"
 npm install --no-save --ignore-scripts --no-audit --no-fund esbuild@0.28.2 hyparquet@1.35.1 fzstd@0.1.1
 node_modules/.bin/esbuild reader.js --bundle --minify --platform=browser --outfile=reader.bundle.js
 cp reader.bundle.js "$dir/../offline/reader.js"
+npm install --no-save --ignore-scripts --no-audit --no-fund esbuild@0.28.2 pmtiles@4.5.0 @mapbox/vector-tile@2.0.5 pbf@4.0.2 fflate@0.8.4 @mapbox/point-geometry@1.1.0
+cp "$dir/tiles.js" .
+node_modules/.bin/esbuild tiles.js --bundle --minify --platform=browser --outfile="$dir/../offline/tiles.js"

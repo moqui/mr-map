@@ -48,7 +48,7 @@ def collect(theme):
    if not intersects([bounds['bbox.xmin'].min,bounds['bbox.ymin'].min,bounds['bbox.xmax'].max,bounds['bbox.ymax'].max]):continue
    dest=Path(theme.split('/')[1]+url.split('/')[-2]+'-'+str(i)+'.parquet')
    if dest.exists():continue
-   cols={'base/water':['bbox','geometry','class','names.primary','sources'],'base/land_use':['bbox','geometry','class','names.primary','sources'],'transportation/segment':['id','geometry','bbox','names.primary','connectors','class','subclass','subtype','access_restrictions','prohibited_transitions','sources','road_flags'],'addresses/address':['geometry','bbox','street','number','unit','sources'],'places/place':['geometry','bbox','names.primary','basic_category','sources'],'buildings/building':['geometry','bbox','sources']}[theme]
+   cols={'base/water':['bbox','geometry','class','subtype','is_intermittent','names.primary','sources'],'base/land_use':['bbox','geometry','class','names.primary','sources'],'transportation/segment':['id','geometry','bbox','names.primary','connectors','class','subclass','road_surface','subtype','access_restrictions','prohibited_transitions','sources','road_flags'],'addresses/address':['geometry','bbox','street','number','unit','postcode','postal_city','address_levels','country','sources'],'places/place':['geometry','bbox','names.primary','basic_category','sources'],'buildings/building':['geometry','bbox','sources']}[theme]
    tab=f.read_row_group(i,columns=cols,use_threads=False)
    import pyarrow as pa
    filtered=tab.filter(pa.array([intersects([p[k] for k in ['xmin','ymin','xmax','ymax']]) for p in tab['bbox'].to_pylist()]))

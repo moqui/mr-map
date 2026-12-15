@@ -1,43 +1,120 @@
 # MR Map
 
 MR Map combines place search, walking routes, saved pins and invite-only location sharing.
-The ARM64 preview bundles central Florence and two small US walking maps.
-Use **Maps** to select Provo River Parkway in Utah or Columbia’s MKT Trail in Missouri.
-All three samples include house numbers. Coverage stops at each sample boundary.
-Use **Maps → Import map** for additional [region files](plans/android-release.md).
-The connected app adds shared maps and circles. Live updates require a network connection.
-Emergency delivery, background tracking and driving navigation are unverified.
+The ARM64 and x86-64 preview bundles central Florence and small walking maps in Provo, Orem and Columbia.
+Open **Maps** and search for a region. Select **United States → Utah → Download all of Utah**, or choose North or South.
+The [catalog](android/offline/catalog-notices.txt) contains 1,166 regions. These downloads include roads, places and addresses.
+Android downloads continue while you use other apps. Pause and resume regional downloads from Maps. Walking directions require a local walking section.
+Use **Maps** to review the installed areas. Large regions can use several GB. Switching areas ends the current route.
+All four samples include house numbers. Search **Orem Public Library** or **58 N State St, Orem, UT 84057**.
+New downloads keep postal fields when available. Older downloads need a new extract for full postal searches. Local search and routing use the selected section.
+Use **Maps → City or coordinates** to search for a city or enter latitude and longitude.
+Select **Near me** to use the current position. Check the center and select **Download** on Wi-Fi.
+Use **Maps → Download walking section** to select the map center. Choose a square with sides of 3, 6, 12 or 24 km.
+Pan to position the square. Tap **Download**. Return to **Maps** to open the saved section. Transfers can exceed 100 MB.
+Wait for **Available offline**. Dense sections above the 32 MB map limit require a smaller square.
+Pan or zoom outside a saved area to stream streets, water and parks. Recent tiles use a separate 64 MB cache.
+Use **Maps → Map settings → Stream map** to disable network requests for browsing. **Clear browsing cache** keeps installed sections.
+The phone reads public Overture files directly. The file requests reveal the general area to the data hosts.
+Street names, addresses, places and walking routes depend on local coverage.
+Use **Maps → Map settings → Import file** for additional [region files](plans/android-release.md).
+
+## Trails and directions
+
+Tap **Trails** or type a path name. Select the result to highlight the mapped path.
+Choose **Trailheads** when available. Select an entrance, then **Directions** and **Start**.
+Use **Route from** to plan from another point. The distance on the place card is straight-line distance.
+Choose **Follow trail** for a connected named section or loop. Review the highlighted route.
+Use **Reverse** when both directions are permitted. Tap **Start** near the green start marker.
+Guidance waits until you are within 20 m. It warns if you leave the trail and keeps the planned path.
+Tap **Water** or search **spring**, **stream** or **drinking water** for the nearest mapped water. Spelling errors are allowed.
+The place card says what the map cannot know: flow, season and whether to treat the water.
+Tap **Plan hike** to plan your own route. Tap the map to add points and drag a numbered point to move it.
+The plan shows distance, time and, with elevation, climb and descent. It stays on the device after a restart. Tap **Use route** to follow it.
+Walking sections include Copernicus GLO-30 elevation (about 30 m). Routes and trails then show climb, descent, hiking time and a profile.
+The map draws contour lines every 10, 20 or 50 m. Catalog region downloads include the same elevation after the map tiles.
+The download names the elevation size before it starts. Regions that touch share elevation tiles.
+Walking sections that touch open together, so routes cross their edges. A trail that reaches the edge of your sections shows the missing area. For forks or gaps, choose a mapped point and use **Directions**.
+
+## People
+
+Open **People** on the map. Sign in to your server to see shared positions.
+Choose **Share my location**, select a person or circle, then choose duration and precision.
+**Find** matches part of a first name, last name, username or email address. One spelling mistake per word is allowed.
+Your circle members and chat contacts come first. If nobody matches, invite the person with a guest link by email, text or copy.
+Review who can see you and when sharing ends. Confirm in the app and in Android.
+Sharing needs notifications on for MR Map: Android shows a notification while it sends your location.
+Use **Stop** in People to end a share. **Pause** hides your position at once. **Resume** shares again with the same person or circle until the same end.
+Live updates require a network connection.
+Open **People → Circles** to create a circle, invite a person, accept or decline an invitation, and leave a circle.
+Joining a circle keeps your location private. A member who leaves no longer sees the circle's positions.
+Selecting a shared position keeps directions on the same map. Shared positions stay out of destination history.
+Emergency delivery and driving navigation are unverified.
 See the [coverage review](plans/gaps.md) and [HEMP scenarios](hemp/scenario/).
+
+On launch, Android requests a fresh location while the app is in use. Allow precise location for walking.
+The app selects a matching installed street map. Outside coverage, an offline regional overview shows your position and accuracy.
+You can decline location and search manually. A location fix does not start sharing.
+
+## Find nearby places
+
+Tap **Coffee**, **Restaurants** or **Trails**. Search **trailheads** for marked entrances. A path result shows its closest mapped point. Type a business and city to search beyond the visible map. Tap **Search this area** for a viewport search.
+Choose **Near me** or pan and zoom. Tap **Search this area** to search the visible map.
+The [nearby search](plans/nearby.md) lists up to 24 places in the active offline map by straight-line distance.
+Tap a numbered pin or row for directions. Missing tiles load when streaming is enabled. See [local-first search](plans/local-first.md).
+
+## Directions
+
+Choose a place and tap **Directions**. The sheet shows From and To with **Swap**, and **Drive**, **Walk** and **Bike** with their times.
+It shows the time, the distance and the arrival time. Tap **Steps** for each turn with its distance. Tap **Add stop**, then tap the map or search.
+Directions read the street tiles along the trip, first from the device, then from the network when **Stream map** is on.
+Driving follows the mapped road rules: road class speeds, speed limits, one-way streets and turn restrictions. Cars never use footways or paths.
+Tap **Start**. The top banner shows the next turn, its street and the turn after it. The bottom bar shows the time left, the distance, the arrival time, **Exit** and **Mute**.
+When the pin is off the mapped ways, the route ends with a straight line to the pin. The sheet says that this part has no mapped path.
 
 ## Walk offline
 
-1. Select an origin by search, a map tap or the location control. Choose **Start here**.
-2. Select a destination. Choose **Walk here**. Check the distances between the pins and the mapped path.
-3. Tap **Steps** to hear a preview. Choose **Start voice** with GPS permission and keep the map visible.
-4. Use **Saved → Destinations** to review or clear this map’s local history.
+1. Search for a destination or tap it on the map. Select **Directions**.
+2. Allow location access or search for a starting point. Check the distances between the pins and the mapped path.
+3. If the route stops short, check the marked path. Select **Use path endpoint** only to navigate to that point.
+4. Tap **Steps** to hear a preview. Choose **Start** with GPS permission. On Android, guidance goes on with the screen locked: off-route warnings use voice and vibration.
+5. Use **Saved → Destinations** to review or clear this map’s local history.
+6. Tap **Record** to record a private track. Pause, resume and finish it there. A recording survives an app restart.
+   After a phone restart it goes on by itself when location is set to **Allow all the time**. The app explains this before Android asks.
+   Without that setting, a restart pauses the recording. The next time you open the app, a notice tells you to resume it.
+   The recording drops fixes with poor accuracy (over 50 m) and jumps that need an impossible speed. The next good fixes start a new part.
+7. In **Record**, open a track to show it, **Follow** it with off-track warnings, **Export GPX** to Downloads, or **Delete** it. **Import GPX** adds tracks, routes and waypoints.
+
+Choose **3D preview** to watch an animated car follow the walking route. Pause, replay or switch to 2D.
+This simulation uses flat ground. It does not give driving directions or change GPS.
 
 The app saves routed destinations on this device without automatic expiry. Other users of this installation can see them.
 Removing a map keeps its pins and history. Clearing app storage removes both.
-Typing searches locally. **Search online** sends the query to your signed-in server and its configured search provider.
-Offline guidance includes English clips. Voice input needs a separate speech model.
+Typing searches locally. **Search online** checks public map tiles. Only **Search server** sends the query to your signed-in server and its configured search provider.
+Use **Maps → Offline voice → Test directions** to hear a sample turn. English guidance includes a local voice and fallback clips. English voice search works offline with the bundled model. Tap the microphone, allow access and speak. Pause to search or tap again to cancel.
 Review the [source comparison and field checks](plans/reference-comparison.md) before relying on a trip.
 
 ## Build from source
 
-Use the framework revision from [the companion change](https://github.com/moqui/mr-moqui/pull/299).
-Install the [mobile build prerequisites](https://github.com/moqui/mr-moqui/blob/b9df4fcfe5a5456b89a93fa96c1c8bfeb1a07bb0/crates/moqui-mobile/README.md).
+Use the framework revision from [the companion change](https://github.com/moqui/mr-moqui/pull/300).
+Install the [mobile build prerequisites](https://github.com/moqui/mr-moqui/blob/71cc0bad3b36bf92fc0c9ae988eddaa40efa12b4/crates/moqui-mobile/README.md).
 Run these commands from a clean directory. When reviewing a pull request, check out its head in the component directory before building.
 
 ```bash
 git clone https://github.com/moqui/mr-moqui.git
 cd mr-moqui
-git fetch origin refs/pull/299/head
-git checkout b9df4fcfe5a5456b89a93fa96c1c8bfeb1a07bb0
+git fetch origin refs/pull/300/head
+git checkout 71cc0bad3b36bf92fc0c9ae988eddaa40efa12b4
 git clone https://github.com/moqui/mr-mantle.git runtime/components/addon/mr-mantle
 git clone https://github.com/moqui/mr-map.git runtime/components/addon/mr-map
 ./moq build
 target/release/moqui check --hemp
 ./moq test-client mr-map --spec StarterMap
+./moq test-client mr-map --spec StarterAreas
+./moq test-client mr-map --spec StarterNearby
+./moq test-client mr-map --spec StarterStream
+./moq test-client mr-map --spec StarterPostal
+./moq test-client mr-map --spec StarterTrails
 ```
 
 For server setup, load the component seed data and open `/qapps/Map/Explore` with Maps access.
@@ -45,12 +122,13 @@ Use [the component configuration](MoquiConf.xml) for a normal installation.
 The optional [compatibility script](deploy/stage) stages a limited Explore screen for older servers without room audiences.
 
 For Android, set `MOQUI_ANDROID_KEYSTORE`, `MOQUI_ANDROID_KEY_ALIAS` and `MOQUI_ANDROID_KEYSTORE_PASSWORD_FILE` outside the checkout.
-Run `runtime/components/addon/mr-map/android/build 0.1.4` from the framework root.
+Run `runtime/components/addon/mr-map/android/build 0.1.14` from the framework root.
+Run `python3 android/regions/overview.py ~/.cache/map-overview` from the app repository to rebuild the Natural Earth overview with US Census place centers.
 The [Field Atlas artwork](android/res/drawable/chart_map.xml) and [adaptive icon](android/res/mipmap-anydpi-v26/ic_launcher.xml) are editable Android resources.
-See [offline voice](plans/voice.md) for the optional model and bundled fallback.
+See [offline voice](plans/voice.md) for embedded speech models and fallback cues.
 The [Parquet reader source](android/vendor/reader.js) and [rebuild script](android/vendor/rebuild) accompany the bundled library.
 Run `android/vendor/rebuild` with npm to regenerate it. The Android build uses the checked-in bundle.
-Direct area downloads are still in development. Use [the region compiler](android/regions/region.py) and **Import map**.
+The phone [builds neighborhood maps](android/offline/download.js) locally. The [desktop compiler](android/regions/region.py) also supports custom regions.
 
 Follow the [release and offline checks](plans/android-release.md).
 The [map data notices](android/offline/credits.txt) apply separately from the [source license](LICENSE.md).

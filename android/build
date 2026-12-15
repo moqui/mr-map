@@ -9,16 +9,19 @@ if [[ ! $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ 
 fi
 free -g
 awk '/MemAvailable:/ {avail=$2} /SwapTotal:/ {total=$2} /SwapFree:/ {left=$2}
-     END {exit !(avail >= 6291456 && left*2 >= total)}' /proc/meminfo || {
-    echo "Build deferred by the project memory limits." >&2
+     END {exit !(avail >= 6291456 && left*5 >= total)}' /proc/meminfo || {
+    echo "Release requires at least 6 GiB available and at most 80% swap use." >&2
     exit 1
 }
 : "${MOQUI_ANDROID_KEYSTORE:?Configure Android release signing before building.}"
 export MOQUI_ANDROID_APP_ID=org.moqui.map MOQUI_ANDROID_APP_LABEL="MR Map"
 export MOQUI_ANDROID_RES="$directory/res"
+export MOQUI_ANDROID_EXTENSION="$HOME/.cache/mr-map-android/voice"
+"$directory/voice/prepare" "$MOQUI_ANDROID_EXTENSION"
 export MOQUI_ANDROID_SHELL="$PWD/target/map-shell"
 "$directory/stage" "$MOQUI_ANDROID_SHELL"
-export MOQUI_CLIENT_CONF="$directory/map.xml" CARGO_BUILD_JOBS=4
+export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.workers.max=2"
+export MOQUI_CLIENT_CONF="$directory/map.xml" CARGO_BUILD_JOBS=2
 export TMPDIR="$HOME/.cache/mr-map-android/temp"
 mkdir -p "$TMPDIR"
-exec ./moq android build --release --apk --target aarch64 --config "{\"version\":\"$version\"}"
+exec ./moq android build --release --apk --target aarch64 x86_64 --config "{\"version\":\"$version\"}"

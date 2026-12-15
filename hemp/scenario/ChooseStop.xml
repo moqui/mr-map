@@ -1,0 +1,12 @@
+<test-scenario story="story/ChooseStop">
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterNearby.spec.js"/>
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterTrails.spec.js"/>
+    <link type="spec" artifact="script:component://mr-map/test/client/StarterStream.spec.js"/>
+    <description>Find a business, trail or trailhead in a chosen area offline.</description>
+    <step id="cnear"><text>Search for coffee shops and restaurants. Verify distance order, the viewport corners and edges and category synonyms.</text><link type="tests" ref="story/ChooseStop#anear"/></step>
+    <step id="cmove"><text>Pan, search this area and select a result. Verify the matching place card and directions action.</text><link type="tests" ref="story/ChooseStop#amove"/></step>
+    <step id="climit"><text>Search at a map edge. Show partial coverage. With no matches, offer zooming out or moving the map.</text><link type="tests" ref="story/ChooseStop#anear"/></step>
+    <step id="ctrail"><text>Find nearby trails. Exclude businesses. Distinguish marked trailheads from the closest points on named paths.</text><link type="tests" ref="story/ChooseStop#anear"/></step>
+    <step id="cthermal"><text>Search for hot springs in the visible map. Expand the list and return to the same results. Find a spring by partial name, alternate name and misspelling outside the saved area. Check the same spelling rules for businesses and trails.</text><link type="tests" ref="story/ChooseStop#anear"/></step>
+    <step id="ccity"><text>Disable streaming. Search by business and city beyond the walking map. Check the street, city and state. Exclude branches in other cities.</text><link type="tests" ref="story/ChooseStop#anear"/></step>
+</test-scenario>
