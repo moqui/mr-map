@@ -878,23 +878,18 @@ index b7a41ab3d..eed728cb3 100644
 +.m-shell-starting { margin: 0; height: 100dvh; }
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
 new file mode 100644
-index 000000000..45ca6704c
+index 000000000..93e8bac2d
 --- /dev/null
 +++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,382 @@
 +// This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License.
 +package org.moqui.mobile;
 +
 +import android.app.Activity;
 +import android.app.AlertDialog;
-+import android.content.ClipData;
-+import android.content.ClipboardManager;
-+import android.content.ComponentName;
 +import android.content.Context;
-+import android.content.Intent;
 +import android.net.Uri;
 +import android.os.Build;
-+import android.os.PersistableBundle;
 +import android.text.InputFilter;
 +import android.text.InputType;
 +import android.util.AtomicFile;
@@ -909,7 +904,7 @@ index 000000000..45ca6704c
 +import java.util.concurrent.Executors;
 +import org.json.JSONObject;
 +
-+/** A native editor. No page, screenshot, account, keyboard or log data is read or sent. */
++/** A native editor. Only typed details and explicitly selected diagnostics are submitted. */
 +public final class IssueReport {
 +    private static final String ALIAS = "issue-report-v1";
 +    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
@@ -941,6 +936,9 @@ index 000000000..45ca6704c
 +    private final TextView status;
 +    private final AlertDialog dialog;
 +    private String destination;
++    private String operation, previous;
++    private boolean sending;
++    private Button submit, settingsLink;
 +
 +    public static void add(Activity host, PopupMenu menu) {
 +        menu.getMenu().add("Report an issue").setOnMenuItemClickListener(item -> { show(host); return true; });
@@ -1046,18 +1044,18 @@ index 000000000..45ca6704c
 +            attach.setEnabled(checked && !snapshot().isEmpty());
 +        });
 +
-+        Button setup = action(form,"Set up review form",null);
++        Button setup = settingsLink = action(form,"Set up reports",null);
 +        setup.setBackgroundColor(paper);
 +        setup.setTextColor(teal);
 +        setup.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
 +        status = new TextView(context);
 +        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-+        status.setText("Copy only.");
++        status.setText("Checking report settings…");
 +        status.setTextColor(muted);
 +        status.setTextSize(14);
 +        status.setPadding(0,0,0,pad/2);
-+        form.addView(status);
-+        Button copy = action(form,"Copy and open", v -> copyReport());
++
++        Button copy = submit = action(form,"Submit", v -> submitReport());
 +        copy.setBackground(surface(teal,teal,pad));
 +        copy.setTextColor(paper);
 +        LinearLayout panel = new LinearLayout(context);
@@ -1065,11 +1063,14 @@ index 000000000..45ca6704c
 +        panel.setBackgroundColor(paper);
 +        panel.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1f));
 +        form.removeView(copy);
++        status.setPadding(pad,pad/3,pad,0);
++        panel.addView(status);
 +        LinearLayout.LayoutParams footer = new LinearLayout.LayoutParams(-1,-2);
 +        footer.setMargins(pad,pad/2,pad,pad/2);
 +        panel.addView(copy,footer);
 +        dialog = builder.setView(panel).setNegativeButton("Close",null).create();
 +        dialog.setOnDismissListener(ignored -> {
++            previous = operation = null;
 +            title.getText().clear();
 +            body.getText().clear();
 +        });
@@ -1077,7 +1078,17 @@ index 000000000..45ca6704c
 +        if (Build.VERSION.SDK_INT >= 29) scroll.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS);
 +        dialog.show();
 +        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-+        configure(setup,copy,host.getSharedPreferences("report-form",0).getString("link",null));
++        setup.setVisibility(View.GONE);
++        copy.setEnabled(false);
++        IO.execute(() -> {
++            String preset = bundled(owner);
++            String saved = owner.getSharedPreferences("report-form",0).getString("link",null);
++            owner.runOnUiThread(() -> {
++                if (!dialog.isShowing()) return;
++                setup.setVisibility(preset == null ? View.VISIBLE : View.GONE);
++                configure(setup,copy,preset == null ? saved : preset);
++            });
++        });
 +        setup.setOnClickListener(v -> editRoute(setup,copy));
 +    }
 +
@@ -1114,7 +1125,8 @@ index 000000000..45ca6704c
 +        return button;
 +    }
 +
-+    private void copyReport() {
++    private void submitReport() {
++        if (sending || destination == null) return;
 +        if (!dialog.isShowing() || !dialog.getWindow().getDecorView().hasWindowFocus()) return;
 +        String detail = body.getText().toString().trim();
 +        if (detail.isEmpty()) {
@@ -1129,45 +1141,100 @@ index 000000000..45ca6704c
 +        }
 +        String trail = attach.isChecked() ? snapshot() : "";
 +        try {
-+            JSONObject packet = new JSONObject().put("format",destination == null ? "local.issue.v1" : Uri.parse(destination).getFragment())
-+                .put("operationId",UUID.randomUUID().toString()).put("title",summary)
-+                .put("body",detail).put("confidential",true);
++            Uri route = Uri.parse(destination);
++            String path = route.getPath();
++            int split = path.indexOf('/',1);
++            String project = path.substring(split+1,path.indexOf("/-/issues/report"));
++            String endpoint = route.buildUpon().path(path.substring(0,split)+"/-/do/submitReport").fragment(null).build().toString();
++            JSONObject packet = new JSONObject().put("format","local.issue.v1").put("project",project)
++                .put("title",summary).put("body",detail).put("confidential",true);
 +            if (!trail.isEmpty()) packet.put("trace", trail);
-+            String json = packet.toString();
-+            ClipData clip = ClipData.newPlainText("Issue report", json);
-+            PersistableBundle extras = new PersistableBundle();
-+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
-+            clip.getDescription().setExtras(extras);
-+            host.getSystemService(ClipboardManager.class).setPrimaryClip(clip);
-+            dialog.dismiss();
-+            if (destination == null) {
-+                Toast.makeText(host,"Report copied",Toast.LENGTH_SHORT).show();
-+                return;
++            String content = endpoint + packet.toString();
++            if (!content.equals(previous)) {
++                operation = UUID.randomUUID().toString();
++                previous = content;
 +            }
-+            try {
-+                Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(destination).buildUpon().fragment(null).build()).addCategory(Intent.CATEGORY_BROWSABLE);
-+                // Some branded apps also handle links to their own host. Exclude this app's launcher.
-+                Intent chooser = Intent.createChooser(browser,"Open review form");
-+                chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,new ComponentName[]{host.getComponentName()});
-+                host.startActivity(chooser);
-+            } catch (RuntimeException unavailable) {
-+                Toast.makeText(host,"Report copied. Could not open the browser.",Toast.LENGTH_LONG).show();
-+            }
++            String id = operation;
++            String json = packet.put("operationId",id).toString();
++            busy(true);
++            status.setText("Submitting anonymously…");
++            IO.execute(() -> {
++                boolean accepted = send(endpoint,json,id);
++                host.runOnUiThread(() -> {
++                    if (!dialog.isShowing()) return;
++                    busy(false);
++                    if (accepted) {
++                        dialog.dismiss();
++                        Toast.makeText(host,"Report submitted",Toast.LENGTH_LONG).show();
++                    } else {
++                        status.setText("No confirmation. Check your connection and try again.");
++                        submit.setText("Retry");
++                    }
++                });
++            });
 +        } catch (Exception failure) {
-+            status.setText("Could not copy. Try again.");
++            busy(false);
++            status.setText("Check report settings and try again.");
 +        }
 +    }
 +
++    private void busy(boolean value) {
++        sending = value;
++        for (View field : new View[]{title,body,submit,settingsLink}) field.setEnabled(!value);
++        attach.setEnabled(!value && !snapshot().isEmpty());
++        submit.setText(value ? "Submitting…" : "Submit");
++    }
++
++    static boolean send(String endpoint, String json, String id) {
++        javax.net.ssl.HttpsURLConnection connection = null;
++        try {
++            connection = (javax.net.ssl.HttpsURLConnection)new java.net.URL(endpoint).openConnection();
++            connection.setInstanceFollowRedirects(false);
++            connection.setUseCaches(false);
++            connection.setConnectTimeout(8000);
++            connection.setReadTimeout(15000);
++            connection.setRequestMethod("POST");
++            connection.setDoOutput(true);
++            connection.setRequestProperty("X-App-Report","1");
++            connection.setRequestProperty("Accept","application/json");
++            connection.setRequestProperty("Content-Type","application/x-www-form-urlencoded; charset=UTF-8");
++            byte[] bytes = ("packet=" + java.net.URLEncoder.encode(json,"UTF-8")).getBytes(StandardCharsets.UTF_8);
++            connection.setFixedLengthStreamingMode(bytes.length);
++            try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
++            if (connection.getResponseCode() != 200) return false;
++            try (InputStream in = connection.getInputStream()) {
++                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
++                byte[] block = new byte[512];
++                for (int n; (n=in.read(block)) != -1;) {
++                    if (buffer.size()+n > 2048) return false;
++                    buffer.write(block,0,n);
++                }
++                JSONObject receipt = new JSONObject(buffer.toString("UTF-8"));
++                return Boolean.TRUE.equals(receipt.opt("accepted")) && id.equals(receipt.opt("operationId"));
++            }
++        } catch (Exception unavailable) { return false; }
++        finally { if (connection != null) connection.disconnect(); }
++    }
++
 +    static boolean validRoute(String value) {
-+        return value != null && value.matches("https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*){1,12}#[a-z][a-z0-9-]{0,31}\\.issue\\.v1");
++        return value != null && value.matches("https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]*){2,5}/-/issues/report(?:#[a-z][a-z0-9-]{0,31}\\.issue\\.v1)?");
++    }
++
++    private static String bundled(Context context) {
++        try (BufferedReader in = new BufferedReader(new InputStreamReader(
++                context.getAssets().open("report-endpoint.txt"), StandardCharsets.UTF_8))) {
++            String value = in.readLine();
++            return validRoute(value) && in.readLine() == null ? value : null;
++        } catch (IOException absent) { return null; }
 +    }
 +
 +    private void configure(Button setup, Button copy, String value) {
 +        destination = validRoute(value) ? value : null;
-+        setup.setText(destination == null ? "Set up review form" : "Change review form");
-+        copy.setText(destination == null ? "Copy report" : "Copy and open");
-+        status.setText(destination == null ? "Copy only. Set up a form to review and send." :
-+            "Review before sending at " + Uri.parse(destination).getHost() + Uri.parse(destination).getPath());
++        setup.setText(destination == null ? "Set up reports" : "Change destination");
++        copy.setEnabled(destination != null);
++        copy.setText("Submit");
++        status.setText(destination == null ? "Choose a destination to enable reports." :
++            "Anonymous · Confidential · " + Uri.parse(destination).getHost());
 +    }
 +
 +    private void editRoute(Button setup, Button copy) {
@@ -1178,7 +1245,7 @@ index 000000000..45ca6704c
 +        link.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
 +        if (Build.VERSION.SDK_INT >= 26) link.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
 +        if (destination != null) link.setText(destination);
-+        AlertDialog editor = new AlertDialog.Builder(host).setTitle("Review form")
++        AlertDialog editor = new AlertDialog.Builder(host).setTitle("Report destination")
 +            .setMessage("Use a trusted HTTPS setup link for this app. Only the link is saved.")
 +            .setView(link).setPositiveButton("Save",null).setNegativeButton("Cancel",null)
 +            .setNeutralButton("Remove",(d,i) -> {
@@ -1188,7 +1255,7 @@ index 000000000..45ca6704c
 +        editor.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
 +            String value = link.getText().toString().trim();
 +            if (!validRoute(value)) {
-+                link.setError("Paste the complete setup link, including its format.");
++                link.setError("Paste the complete setup link, from your administrator.");
 +                return;
 +            }
 +            host.getSharedPreferences("report-form",0).edit().putString("link",value).apply();
