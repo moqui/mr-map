@@ -1,6 +1,6 @@
 // Only the visible Overture tiles pass through the native range reader. Keep trip packs separate.
 window.streetStream=(()=>{
-    const maxBytes=64*1024*1024;
+    const maxBytes=250*1024*1024;
     let database;
     function store(mode,operation){
         database??=new Promise((resolve,reject)=>{
@@ -220,7 +220,7 @@ window.streetStream=(()=>{
         const bins=ranges(section.bounds),id=section.id;
         const previous=await offline("sections","readonly",s=>s.get(id));
         // Resume only a plan with the same tiles. A changed plan starts again; shared tiles are reused.
-        const state=previous?.release===areaDownload.release && previous.total===bins.reduce((sum,b)=>sum+b.count,0)?previous:
+        const state=previous?.release===areaDownload.release && JSON.stringify(previous.bounds)===JSON.stringify(section.bounds) && previous.total===bins.reduce((sum,b)=>sum+b.count,0)?previous:
             {...section,release:areaDownload.release,done:0,total:bins.reduce((sum,b)=>sum+b.count,0),bytes:0};
         const sources={};
         await offline("sections","readwrite",s=>s.put(state,id));
@@ -238,8 +238,8 @@ window.streetStream=(()=>{
                         const pm=sources[theme]??=archive(theme,read);
                         bytes=(await pm.getZxy(z,x,y))?.data||new ArrayBuffer(0);
                     }
-                    // A generalized world tile over 8 MB is kept empty. Lower zooms then show the overview.
-                    if(bytes.byteLength>8388608){console.warn("Skipped large tile "+key);bytes=new ArrayBuffer(0);}
+                    // Never count a skipped tile as a complete section.
+                    if(bytes.byteLength>8388608)throw Error("Required map tile exceeds the device limit");
                     const compressed=bytes.byteLength>2048 && !!window.CompressionStream && !!window.DecompressionStream;
                     if(compressed)bytes=await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
                     item={bytes,compressed,owners:[]};

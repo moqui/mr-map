@@ -878,10 +878,10 @@ index b7a41ab3d..eed728cb3 100644
 +.m-shell-starting { margin: 0; height: 100dvh; }
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
 new file mode 100644
-index 000000000..89857c6ff
+index 000000000..ef2be2f68
 --- /dev/null
 +++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,738 @@
 +// This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License.
 +package org.moqui.mobile;
 +
@@ -908,27 +908,72 @@ index 000000000..89857c6ff
 +public final class IssueReport {
 +    private static final String ALIAS = "issue-report-v1";
 +    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
-+    // Volatile session only. No account, screen text, URL, key, or exception data.
-+    private static final java.util.ArrayDeque<String> events = new java.util.ArrayDeque<>();
-+    private static boolean diagnostics;
-+    private static long last;
-+    static synchronized void consent(boolean on) {
-+        if (on != diagnostics) { events.clear(); last = 0; }
-+        diagnostics = on;
++    private static final Diagnostics recorder = new Diagnostics();
++    static long now() { return System.nanoTime()/1000000L; }
++    private static final String ENABLED="report-telemetry";
++    private static volatile Context application;
++    private static volatile long revision;
++    public static synchronized void initialize(Context host) {
++        if (application!=null) return;
++        Context app=host.getApplicationContext();
++        if (app==null) return;
++        application=app;
++        loadPreference(app);
 +    }
-+    public static synchronized void trace(String code) {
-+        if (!diagnostics || code == null || !code.matches("A(0[1-9]|1[0-6])|E0[1-4]")) return;
-+        long now = System.nanoTime() / 1000000;
-+        if (last > 0 && now-last > 300000) { events.clear(); last = 0; }
-+        if (events.size() >= 20) events.removeFirst();
-+        events.addLast(code + "." + (last == 0 ? 0 : Math.min(60000, now-last)));
-+        last = now;
++    private static synchronized void loadPreference(Context app) {
++        long ticket=++revision;
++        IO.execute(()->{
++            try {
++                android.content.SharedPreferences prefs=app.getSharedPreferences("report-form",0);
++                String preset=bundled(app);
++                String url=preset!=null?preset:prefs.getString("link",null);
++                boolean enabled=prefs.getBoolean(ENABLED,true);
++                synchronized(IssueReport.class) {
++                    if (revision==ticket) recorder.reports(enabled,url,now());
++                }
++            } catch(RuntimeException locked) { synchronized(IssueReport.class){ if(revision==ticket)application=null; } }
++        });
 +    }
-+    static synchronized String snapshot() {
-+        if (!diagnostics || System.nanoTime()/1000000-last > 300000) return "";
-+        StringBuilder text = new StringBuilder();
-+        for (String event : events) { if (text.length() > 0) text.append(","); text.append(event); }
-+        return text.toString();
++    public static synchronized void stopSharing() {
++        recorder.stop();
++        if (application!=null)loadPreference(application);
++    }
++    private Switch telemetry;
++    private long captured;
++    private boolean configuring;
++    private void preference(boolean enabled) {
++        if(configuring)return;
++        synchronized(IssueReport.class){
++            revision++;
++            host.getSharedPreferences("report-form",0).edit().putBoolean(ENABLED,enabled).apply();
++            recorder.reports(enabled,destination,now());
++        }
++        capture();
++        if(!enabled)status.setText("Telemetry off. Activity cleared. You can still send a report.");
++        else status.setText("Telemetry on. Only new activity can be included.");
++    }
++    private void capture() {
++        captured=recorder.version();
++        preview=recorder.snapshot(destination,now());
++        attach.setChecked(telemetry.isChecked() && !preview.isEmpty());
++        attach.setEnabled(!preview.isEmpty());
++    }
++    public static void trace(String code) {
++        long token=recorder.record(code,now());
++        if (token >= 0) new android.os.Handler(android.os.Looper.getMainLooper())
++            .postDelayed(() -> IO.execute(() -> recorder.flush(token)),5000);
++    }
++    private String preview="";
++    private Spinner reason;
++    private boolean recordingRetry;
++    static String endpoint(String url) {
++        Uri route=Uri.parse(url);
++        String path=route.getPath();
++        return route.buildUpon().path(path.substring(0,path.indexOf('/',1))+"/-/do/submitReport").fragment(null).build().toString();
++    }
++    static JSONObject packet(String url,String format) throws Exception {
++        String path=Uri.parse(url).getPath();
++        return new JSONObject().put("format",format).put("project",path.substring(path.indexOf('/',1)+1,path.indexOf("/-/issues/report"))).put("confidential",true);
 +    }
 +    private final CheckBox attach;
 +    private final Activity host;
@@ -938,13 +983,14 @@ index 000000000..89857c6ff
 +    private String destination;
 +    private String operation, previous;
 +    private boolean sending;
-+    private Button submit, settingsLink;
++    private Button submit, settingsLink, keepType, forgetType;
 +
 +    public static void add(Activity host, PopupMenu menu) {
 +        menu.getMenu().add("Report an issue").setOnMenuItemClickListener(item -> { show(host); return true; });
 +    }
 +
 +    public static Button menu(Activity host) {
++        initialize(host);
 +        Button trigger = new Button(host, null, android.R.attr.borderlessButtonStyle);
 +        trigger.setText("⋮");
 +        trigger.setTextSize(24);
@@ -976,6 +1022,7 @@ index 000000000..89857c6ff
 +
 +    public static void show(Activity host) {
 +        if (host.isFinishing() || host.isDestroyed()) return;
++        initialize(host);
 +        new IssueReport(host);
 +    }
 +
@@ -1012,7 +1059,12 @@ index 000000000..89857c6ff
 +        note.setTextSize(14);
 +        note.setPadding(0,pad/3,0,pad);
 +        form.addView(note);
-+        body = field(form, "What went wrong?", 4000, true);
++        reason = new Spinner(context);
++        reason.setContentDescription("What went wrong?");
++        reason.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,
++            new String[]{"Choose a problem","Wrong result","Nothing happened","Missing information","Too slow","Unexpected behavior","Other"}));
++        form.addView(reason);
++        body = field(form, "Details (optional)", 4000, true);
 +        title = field(form, "Short title (optional)", 200, false);
 +        for (EditText input : new EditText[]{body,title}) {
 +            input.setTextColor(ink);
@@ -1025,6 +1077,16 @@ index 000000000..89857c6ff
 +            input.setBackground(surface(paper,line,pad));
 +            input.setOnFocusChangeListener((v,on) -> v.setBackground(surface(paper,on ? teal : line,pad)));
 +        }
++        telemetry=new Switch(context);
++        telemetry.setText("Report telemetry");
++        telemetry.setEnabled(false);
++        telemetry.setTextColor(ink);
++        telemetry.setMinHeight(pad*3);
++        form.addView(telemetry);
++        TextView explanation=new TextView(context);
++        explanation.setText("Keep up to 100 recent action codes, results and time gaps in memory. Review the full report before sending. Turn off to clear activity.");
++        explanation.setTextColor(muted);
++        form.addView(explanation);
 +        Button settings = action(form,"Diagnostics  ＋",null);
 +        settings.setBackgroundColor(paper);
 +        settings.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -1038,22 +1100,44 @@ index 000000000..89857c6ff
 +            options.setVisibility(show ? View.VISIBLE : View.GONE);
 +            settings.setText(show ? "Diagnostics  −" : "Diagnostics  ＋");
 +        });
-+        CheckBox optIn = new CheckBox(context);
-+        optIn.setText("Remember the last 20 coded actions and errors for this session. No text or keys.");
-+        optIn.setChecked(diagnostics);
-+        optIn.setTextColor(ink);
-+        options.addView(optIn);
-+        attach = new CheckBox(context);
-+        attach.setText("Include coded actions and timing in this report");
-+        attach.setEnabled(!snapshot().isEmpty());
++        TextView disclosure=new TextView(context);
++        disclosure.setTextColor(ink);
++        disclosure.setText("Automatic sharing is separate and starts off. Activity excludes typed text, keys and screen content. Server traces expire after 7 days.");
++        options.addView(disclosure);
++        attach=new CheckBox(context);
++        attach.setText("Include the reviewed activity with this report");
++        attach.setChecked(false);
++        attach.setEnabled(false);
 +        attach.setTextColor(ink);
++        TextView evidence=new TextView(context);
++        evidence.setTextColor(muted);
++        options.addView(evidence);
 +        options.addView(attach);
-+        optIn.setOnCheckedChangeListener((b, checked) -> {
-+            consent(checked);
-+            if (!checked) attach.setChecked(false);
-+            attach.setEnabled(checked && !snapshot().isEmpty());
++        telemetry.setOnCheckedChangeListener((v,on)->preference(on));
++        Button retry=action(options,"Record one retry · 2 minutes",v -> begin("once"));
++        Button share=action(options,"Share diagnostics · 30 minutes",v -> begin("shared"));
++        Button stop=action(options,"Stop and clear activity",v -> {
++            telemetry.setChecked(false);
++            preview="";
++            attach.setChecked(false);
++            attach.setEnabled(false);
++            evidence.setText("No recorded activity");
++            settings.setText("Diagnostics  −");
 +        });
-+
++        settings.setOnClickListener(v -> {
++            boolean open=options.getVisibility()!=View.VISIBLE;
++            options.setVisibility(open ? View.VISIBLE : View.GONE);
++            if (open) {
++                if (!sending) capture();
++                retry.setEnabled(destination!=null && telemetry.isChecked());
++                share.setEnabled(destination!=null && telemetry.isChecked());
++                String mode=recorder.current(now());
++                evidence.setText((mode.isEmpty()?"Off":mode.equals("once")?"Retry only":mode.equals("report")?"Report only":"Sharing")+
++                    " · "+(preview.isEmpty()?"No recorded activity":describe(preview)));
++            }
++            settings.setText(open ? "Diagnostics  −" : "Diagnostics  ＋");
++        });
++        if (recorder.active(now())) settings.setText("Diagnostics active · Review or stop");
 +        Button setup = settingsLink = action(form,"Set up reports",null);
 +        setup.setBackgroundColor(paper);
 +        setup.setTextColor(teal);
@@ -1065,7 +1149,30 @@ index 000000000..89857c6ff
 +        status.setTextSize(14);
 +        status.setPadding(0,0,0,pad/2);
 +
-+        Button copy = submit = action(form,"Submit", v -> submitReport());
++        keepType=action(form,"Keep problem type for 30 min",v -> {
++            if (sending || operation==null || !body.getText().toString().trim().isEmpty()
++                || !title.getText().toString().trim().isEmpty() || attach.isChecked()
++                || reason.getSelectedItemPosition()!=failedCategory) {
++                status.setText("Retry the changed report first.");
++                return;
++            }
++            if (RetryCategory.save(destination,failedCategory,operation,now())) {
++                String savedId=operation;
++                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->RetryCategory.remove(savedId),1800000);
++                dismissSaved();
++                Toast.makeText(host,"Type kept in memory. Reopen Report an issue to retry.",Toast.LENGTH_LONG).show();
++            }
++        });
++        keepType.setVisibility(View.GONE);
++        forgetType=action(form,"Discard pending type",v -> {
++            if (sending)return;
++            RetryCategory.clear();
++            reason.setSelection(0);
++            forgetType.setVisibility(View.GONE);
++            status.setText("Pending type cleared.");
++        });
++        forgetType.setVisibility(View.GONE);
++        Button copy = submit = action(form,"Review report", v -> submitReport());
 +        copy.setBackground(surface(teal,teal,pad));
 +        copy.setTextColor(paper);
 +        LinearLayout panel = new LinearLayout(context);
@@ -1080,6 +1187,8 @@ index 000000000..89857c6ff
 +        panel.addView(copy,footer);
 +        dialog = builder.setView(panel).setNegativeButton("Close",null).create();
 +        dialog.setOnDismissListener(ignored -> {
++            if (!recordingRetry && "once".equals(recorder.current(now()))) stopSharing();
++            preview="";
 +            previous = operation = null;
 +            title.getText().clear();
 +            body.getText().clear();
@@ -1135,41 +1244,97 @@ index 000000000..89857c6ff
 +        return button;
 +    }
 +
++    private int failedCategory;
++    private void dismissSaved() { dialog.dismiss(); }
++    private String describe(String data) {
++        StringBuilder out=new StringBuilder();
++        try {
++            org.json.JSONArray rows=new JSONObject(data).getJSONArray("events");
++            for (int i=0;i<rows.length();i++) {
++                JSONObject row=rows.getJSONObject(i);
++                out.append("\n").append(row.getString("action")).append(" · ").append(row.getString("step"))
++                    .append(" · ").append(row.getString("outcome")).append(" +").append(row.getInt("ms")).append(" ms");
++            }
++        } catch(Exception ignored) { return "Unavailable"; }
++        return out.toString();
++    }
++    private void begin(String mode) {
++        if (sending || destination==null || !telemetry.isChecked()) return;
++        new AlertDialog.Builder(host).setTitle("once".equals(mode)?"Record one retry?":"Share diagnostics?")
++            .setMessage(("once".equals(mode)?"Repeat the action. Reopen Report an issue to review before sending. Nothing uploads automatically.":
++            "Send coded activity automatically for up to 30 minutes. Reopen Diagnostics to stop.")+" Destination: "+Uri.parse(destination).getHost())
++            .setNegativeButton("Cancel",null).setPositiveButton("Start",(d,w)-> {
++                long token=recorder.start(mode,destination,now());
++                if (token<0) return;
++                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(()->recorder.expire(token),"once".equals(mode)?120000:1800000);
++                recordingRetry=true;
++                dialog.dismiss();
++                Toast.makeText(host,"Diagnostics active · Reopen Report an issue to stop",Toast.LENGTH_LONG).show();
++            }).show();
++    }
++
 +    private void submitReport() {
 +        if (sending || destination == null) return;
 +        if (!dialog.isShowing() || !dialog.getWindow().getDecorView().hasWindowFocus()) return;
 +        String detail = body.getText().toString().trim();
-+        if (detail.isEmpty()) {
++        if (detail.isEmpty() && reason.getSelectedItemPosition()==0) {
 +            body.setError("Describe what went wrong first.");
 +            body.requestFocus();
 +            return;
 +        }
++        if (detail.isEmpty()) detail=reason.getSelectedItem().toString();
 +        String summary = title.getText().toString().trim();
 +        if (summary.isEmpty()) {
 +            String first = detail.split("[\r\n]",2)[0];
 +            summary = first.substring(0,first.offsetByCodePoints(0,Math.min(80,first.codePointCount(0,first.length()))));
 +        }
-+        String trail = attach.isChecked() ? snapshot() : "";
 +        try {
-+            Uri route = Uri.parse(destination);
-+            String path = route.getPath();
-+            int split = path.indexOf('/',1);
-+            String project = path.substring(split+1,path.indexOf("/-/issues/report"));
-+            String endpoint = route.buildUpon().path(path.substring(0,split)+"/-/do/submitReport").fragment(null).build().toString();
-+            JSONObject packet = new JSONObject().put("format","local.issue.v1").put("project",project)
-+                .put("title",summary).put("body",detail).put("confidential",true);
-+            if (!trail.isEmpty()) packet.put("trace", trail);
++            String endpoint=endpoint(destination);
++            JSONObject packet=packet(destination,"local.issue.v1").put("title",summary).put("body",detail);
++            int selected=reason.getSelectedItemPosition();
++            if (selected>0) packet.put("reason",new String[]{"","incorrect","unresponsive","missing","slow","unexpected","other"}[selected]);
++            if (attach.isChecked()) {
++                if (preview.isEmpty() || !recorder.matches(captured,destination,now())) {
++                    status.setText("Activity changed. Review it again or uncheck the attachment.");
++                    return;
++                }
++                packet.put("evidence",new JSONObject(preview));
++            }
 +            String content = endpoint + packet.toString();
++            boolean categoryOnly=selected>0 && body.getText().toString().trim().isEmpty()
++                && title.getText().toString().trim().isEmpty() && !attach.isChecked();
++            failedCategory=categoryOnly?selected:0;
++            keepType.setVisibility(View.GONE);
 +            if (!content.equals(previous)) {
-+                operation = UUID.randomUUID().toString();
++                operation = categoryOnly?RetryCategory.retry(destination,selected,now()):null;
++                if (operation==null) operation=UUID.randomUUID().toString();
 +                previous = content;
 +            }
 +            String id = operation;
 +            String json = packet.put("operationId",id).toString();
++            boolean included=attach.isChecked();
++            TextView payload=new TextView(host);
++            payload.setTextIsSelectable(true);
++            payload.setTypeface(android.graphics.Typeface.MONOSPACE);
++            payload.setTextSize(13);
++            payload.setTextDirection(View.TEXT_DIRECTION_LTR);
++            int pad=Math.round(18*host.getResources().getDisplayMetrics().density);
++            payload.setPadding(pad,pad,pad,pad);
++            payload.setText("POST "+endpoint+"\n\n"+(included?"Telemetry included":"No telemetry attached")+"\n\n"+packet.toString(2));
++            ScrollView scroll=new ScrollView(host);
++            scroll.addView(payload);
++            new AlertDialog.Builder(host).setTitle("Review your report").setView(scroll)
++                .setNegativeButton("Edit",null).setPositiveButton("Send report",(d,w)-> {
++            if(sending || !dialog.isShowing() || (included && (!telemetry.isChecked() || !recorder.matches(captured,destination,now())))){
++                status.setText("Activity expired. Review the report again.");return;
++            }
 +            busy(true);
 +            status.setText("Submitting anonymously…");
++            long reporting=recorder.submission(destination,now());
 +            IO.execute(() -> {
 +                boolean accepted = send(endpoint,json,id);
++                recorder.receipt(reporting,accepted,now());
++                if(accepted)RetryCategory.remove(id);
 +                host.runOnUiThread(() -> {
 +                    if (!dialog.isShowing()) return;
 +                    busy(false);
@@ -1178,10 +1343,15 @@ index 000000000..89857c6ff
 +                        Toast.makeText(host,"Report submitted",Toast.LENGTH_LONG).show();
 +                    } else {
 +                        status.setText("No confirmation. Check your connection and try again.");
++                        if(categoryOnly){
++                            keepType.setVisibility(View.VISIBLE);
++                            status.setText("No confirmation. Retry now or keep the type in memory until the app stops or 30 minutes pass.");
++                        }
 +                        submit.setText("Retry");
 +                    }
 +                });
 +            });
++            }).show();
 +        } catch (Exception failure) {
 +            busy(false);
 +            status.setText("Check report settings and try again.");
@@ -1190,15 +1360,17 @@ index 000000000..89857c6ff
 +
 +    private void busy(boolean value) {
 +        sending = value;
-+        for (View field : new View[]{title,body,submit,settingsLink}) field.setEnabled(!value);
-+        attach.setEnabled(!value && !snapshot().isEmpty());
-+        submit.setText(value ? "Submitting…" : "Submit");
++        for (View field : new View[]{title,body,submit,settingsLink,reason}) field.setEnabled(!value);
++        attach.setEnabled(!value && !preview.isEmpty());
++        submit.setText(value ? "Submitting…" : "Review report");
 +    }
 +
-+    static boolean send(String endpoint, String json, String id) {
++    static boolean send(String endpoint,String json,String id) { return send(endpoint,json,id,-1); }
++    static boolean send(String endpoint, String json, String id,long token) {
 +        javax.net.ssl.HttpsURLConnection connection = null;
 +        try {
 +            connection = (javax.net.ssl.HttpsURLConnection)new java.net.URL(endpoint).openConnection();
++            if (token>=0 && !recorder.register(token,connection)) return false;
 +            connection.setInstanceFollowRedirects(false);
 +            connection.setUseCaches(false);
 +            connection.setConnectTimeout(8000);
@@ -1239,12 +1411,29 @@ index 000000000..89857c6ff
 +    }
 +
 +    private void configure(Button setup, Button copy, String value) {
++        if (destination!=null && !destination.equals(value)) stopSharing();
 +        destination = validRoute(value) ? value : null;
++        configuring=true;
++        boolean enabled=host.getSharedPreferences("report-form",0).getBoolean(ENABLED,true);
++        telemetry.setChecked(enabled);
++        telemetry.setEnabled(true);
++        configuring=false;
++        synchronized(IssueReport.class){
++            revision++;
++            if (!enabled || !recorder.matches(recorder.version(),destination,now()))recorder.reports(enabled,destination,now());
++        }
++        capture();
++        int pending=RetryCategory.read(destination,now());
++        if(pending>0)attach.setChecked(false);
++        keepType.setVisibility(View.GONE);
++        previous=operation=null;
++        reason.setSelection(pending);
++        forgetType.setVisibility(pending==0?View.GONE:View.VISIBLE);
 +        setup.setText(destination == null ? "Set up reports" : "Change destination");
 +        copy.setEnabled(destination != null);
-+        copy.setText("Submit");
++        copy.setText("Review report");
 +        status.setText(destination == null ? "Choose a destination to enable reports." :
-+            "Anonymous · Confidential · " + Uri.parse(destination).getHost());
++            (pending>0?"Pending type · Review to retry · ":"Anonymous · Confidential · ") + Uri.parse(destination).getHost());
 +    }
 +
 +    private void editRoute(Button setup, Button copy) {
@@ -1274,6 +1463,163 @@ index 000000000..89857c6ff
 +        });
 +    }
 +}
++
++// Process memory only. One destination per consent. No free-form event attributes.
++final class Diagnostics {
++    private static final long RETRY = 120000, SESSION = 1800000;
++    private static final int LIMIT = 100;
++    private final java.util.ArrayDeque<JSONObject> recent = new java.util.ArrayDeque<>();
++    private org.json.JSONArray pending = new org.json.JSONArray();
++    private long expires, last, generation;
++    private String mode, destination;
++    private boolean scheduled;
++    private javax.net.ssl.HttpsURLConnection flight;
++
++    synchronized void stop() {
++        generation++;
++        expires = last = 0;
++        recent.clear();
++        pending = new org.json.JSONArray();
++        mode = destination = null;
++        scheduled = false;
++        if (flight != null) flight.disconnect();
++        flight = null;
++    }
++    synchronized long start(String kind, String route, long now) {
++        stop();
++        if (!("shared".equals(kind) || "once".equals(kind)) || !IssueReport.validRoute(route)) return -1;
++        mode = kind;
++        destination = route;
++        expires = now + ("once".equals(kind) ? RETRY : SESSION);
++        return generation;
++    }
++    synchronized void reports(boolean enabled,String route,long now) {
++        stop();
++        if (!enabled || !IssueReport.validRoute(route)) return;
++        mode="report";
++        destination=route;
++        expires=Long.MAX_VALUE;
++    }
++    synchronized boolean matches(long token,String route,long now) {
++        return token==generation && active(now) && destination.equals(route);
++    }
++    synchronized long version() { return generation; }
++    synchronized void expire(long token) { if (generation == token) stop(); }
++    synchronized boolean active(long now) {
++        if (mode != null && now >= expires) stop();
++        return mode != null;
++    }
++    synchronized String current(long now) { return active(now) ? mode : ""; }
++    synchronized long record(String code, long now) {
++        if (!active(now) || code == null || !code.matches("A(0[1-9]|1[0-6])|E0[1-4]|[RLW]0[012]|[FDSUI][0-9]{2}")) return -1;
++        String action = "ui.control.activate", step = "input", outcome = "unknown";
++        switch(code) {
++        case "R00": case "R01": case "R02":
++        case "L00": case "L01": case "L02":
++        case "W00": case "W01": case "W02":
++            action=code.startsWith("R")?"ui.report.submit":code.startsWith("L")?"ui.list.load":"ui.data.write";
++            if (!code.endsWith("0")) {
++                step=code.startsWith("R")?"service":"data";
++                outcome=code.endsWith("1")?"ok":"failed";
++            }
++            break;
++        case "A02": action = "ui.navigation.change"; break;
++        case "A13": action = "ui.service.request"; break;
++        case "E01": case "E02": step = "ui"; outcome = "failed"; break;
++        case "E03": case "E04": action = "ui.service.request"; step = "service"; outcome = "failed"; break;
++        default:
++            if (code.charAt(0) != 'A') {
++                action = "map.search.submit";
++                switch (code.charAt(0)) {
++                case 'S': step="service"; break;
++                case 'D': step="data"; break;
++                case 'U': step="ui"; break;
++                case 'F': step="system"; break;
++                default: step="input";
++                }
++                switch (code.substring(1)) {
++                case "00": break;
++                case "01": outcome="ok"; break;
++                case "02": outcome="failed"; break;
++                case "03": outcome="blocked"; break;
++                case "04": outcome="timeout"; break;
++                case "05": outcome="cancelled"; break;
++                default: return -1;
++                }
++            }
++        }
++        try {
++            JSONObject event = new JSONObject().put("action",action).put("step",step)
++                .put("outcome",outcome).put("ms",last == 0 ? 0 : Math.min(60000,Math.max(0,now-last)));
++            last=now;
++            if (recent.size() == LIMIT) recent.removeFirst();
++            recent.addLast(event);
++            if ("shared".equals(mode) && pending.length()<LIMIT) {
++                pending.put(event);
++                if (!scheduled) { scheduled=true; return generation; }
++            }
++        } catch(Exception ignored) { stop(); }
++        return -1;
++    }
++    synchronized long submission(String route,long now) {
++        if (!active(now) || !"shared".equals(mode) || !destination.equals(route))return -1;
++        IssueReport.trace("R00");
++        return generation;
++    }
++    synchronized void receipt(long token,boolean accepted,long now) {
++        if(token==generation && active(now))IssueReport.trace(accepted?"R01":"R02");
++    }
++    synchronized String snapshot(String route,long now) {
++        if (!active(now) || !destination.equals(route) || recent.isEmpty()) return "";
++        try { return new JSONObject().put("mode","report".equals(mode)?"once":mode).put("events",new org.json.JSONArray(recent)).toString(); }
++        catch(Exception ignored) { return ""; }
++    }
++    synchronized boolean register(long token, javax.net.ssl.HttpsURLConnection connection) {
++        if (token != generation || !active(IssueReport.now())) return false;
++        flight=connection;
++        return true;
++    }
++    void flush(long token) {
++        String route;
++        org.json.JSONArray batch;
++        synchronized(this) {
++            if (generation != token || !active(IssueReport.now()) || !"shared".equals(mode)) return;
++            route=destination;
++            batch=pending;
++            pending=new org.json.JSONArray();
++            scheduled=false;
++        }
++        try {
++            String id=UUID.randomUUID().toString();
++            JSONObject evidence=new JSONObject().put("mode","shared").put("events",batch);
++            JSONObject packet=IssueReport.packet(route,"local.telemetry.v1").put("operationId",id).put("evidence",evidence);
++            IssueReport.send(IssueReport.endpoint(route),packet.toString(),id,token);
++        } catch(Exception ignored) { /* Never persist diagnostics on failure. */ }
++        finally { synchronized(this) { if (token == generation) flight=null; } }
++    }
++}
++
++// Only the selected category survives closing the dialog. Never store entered text or traces.
++final class RetryCategory {
++    private static String route, id;
++    private static int selected;
++    private static long expires;
++    static synchronized void clear() { route=id=null; selected=0; expires=0; }
++    static synchronized boolean save(String destination, int reason, String operation, long now) {
++        if (!IssueReport.validRoute(destination) || reason<1 || reason>6 || operation==null ||
++            !operation.matches("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")) return false;
++        route=destination; selected=reason; id=operation; expires=now+1800000;
++        return true;
++    }
++    static synchronized int read(String destination,long now) {
++        if (now>=expires || route==null || !route.equals(destination)) clear();
++        return selected;
++    }
++    static synchronized String retry(String destination,int reason,long now) {
++        return reason>0 && read(destination,now)==reason?id:null;
++    }
++    static synchronized void remove(String operation) { if(operation!=null && operation.equals(id))clear(); }
++}
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
 index ec01f2a7f..566ebe8bb 100644
 --- a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
@@ -1283,7 +1629,7 @@ index ec01f2a7f..566ebe8bb 100644
      }
      onBackPressedDispatcher.addCallback(this, callback)
 +    IssueReport.provision(this)
-+    // Only the top-level client may open the native editor. It cannot set, send or read report data.
++    IssueReport.initialize(this) // Only the top-level client may open the native editor. It cannot set, send or read report data.
 +    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
 +      val origins = setOf("http://moqui-app.localhost", "http://moqui-shell.localhost")
 +      androidx.webkit.WebViewCompat.addWebMessageListener(webView, "moquiIssueReport", origins) {

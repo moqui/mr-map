@@ -618,6 +618,21 @@
         itinerary=trip.routes.walk;
         planModes(trip);
     }
+    function clearTraffic(t){
+        if(!t)return;
+        t.request?.abort();
+        clearTimeout(t.expiry);
+        if(!t.trafficAt)return;
+        t.trafficAt=null;
+        discovery.clearTraffic(t.graph);
+        if(trip!==t || tracking)return;
+        planModes(t,"drive").then(()=>{
+            if(trip===t && !tracking && t.mode==="drive" && t.routes.drive){
+                itinerary=t.routes.drive;
+                if($(".trip")){tripSheet();render();}
+            }
+        });
+    }
     async function planModes(t,mode){
         const ends=[t.from.point,...t.stops.map(s=>s.point),t.to.point].map(p=>degrees(p));
         const [a,b]=[ends[0],ends.at(-1)],length=ends.slice(1).reduce((m,p,i)=>m+localMap.distance(project(...ends[i]),project(...p)),0);
@@ -629,6 +644,23 @@
                 if(trip!==t)return;
                 t.graph=modeRouter.build(built.pieces,project);
                 t.missing=built.missing;
+                const traffic=window.discovery?.provider(localStorage.getItem("map.speedProvider"));
+                if(traffic && streaming){
+                    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),3000);
+                    t.request=controller;
+                    discovery.request(traffic,{release:areaDownload.release},controller.signal).then(snapshot=>{
+                        if(trip!==t || tracking || !streaming || controller.signal.aborted)return;
+                        if(discovery.applyTraffic(t.graph,snapshot,Date.now(),areaDownload.release)){
+                            t.trafficAt=snapshot.at;
+                            t.expiry=setTimeout(()=>clearTraffic(t),Math.max(1,snapshot.at+300001-Date.now()));
+                            planModes(t,"drive").then(()=>{
+                                if(trip===t && !tracking && t.mode==="drive" && t.routes.drive){
+                                    itinerary=t.routes.drive;tripSheet();render();
+                                }
+                            });
+                        }
+                    }).catch(()=>{}).finally(()=>clearTimeout(timer));
+                }
             }
             for(const m of mode?[mode]:["drive","bike"]){
                 const legs=[];
@@ -646,10 +678,11 @@
         if(trip===t && !tracking && $(".trip"))tripSheet();
     }
     function joinLegs(mode,legs){
-        const out={mode,line:[],steps:[],metres:0,seconds:0,startGap:legs[0].startGap,endGap:legs.at(-1).endGap,incomplete:false};
+        const out={mode,line:[],steps:[],segments:[],metres:0,seconds:0,startGap:legs[0].startGap,endGap:legs.at(-1).endGap,incomplete:false};
         for(const [i,leg] of legs.entries()){
             out.line.push(...(i?leg.line.slice(1):leg.line));
             out.steps.push(...leg.steps.map((s,j)=>({...s,offset:s.offset+out.metres,...(i && !j?{cue:"straight",label:"Stop "+i}:{})})));
+            out.segments.push(...(leg.segments||[]));
             out.metres+=leg.metres;out.seconds+=leg.seconds;
         }
         return out;
@@ -667,9 +700,9 @@
         const note=r.unmapped?.end||r.unmapped?.start?"<p>"+escape((r.unmapped.end?"The last "+metres(r.unmapped.end)+" to "+t.to.name:"The first "+metres(r.unmapped.start))+
             " has no mapped path. It is a straight line on the map. Check access.")+"</p>":"";
         panel(duration(seconds(r))+" · "+metres(r.metres),modeNames[mode]+" · Arrive "+clock(seconds(r)),
-            button("guide","navigation","Start","primary")+button("steps","format_list_numbered","Steps")+button("trip-stop","add_location_alt","Add stop")+
+            button("guide","navigation","Start","primary")+button("steps","format_list_numbered","Steps")+button("trip-stop","add_location_alt","Add stop")+button("trip-save","download","Save route area")+
                 button("preview-route","view_in_ar","3D preview")+button("clear","close","End route"),
-            '<div class="trip">'+ends+'<div class="modes" role="tablist">'+tabs+'</div>'+note+(mode==="drive"?"<p>Driving directions use mapped road rules. Check signs and closures.</p>":"")+routeClimb(r)+'</div>');
+            '<div class="trip">'+ends+'<div class="modes" role="tablist">'+tabs+'</div>'+note+(mode==="drive"?"<p>"+(t.trafficAt && discovery.coverage(r)!=="Estimated without live traffic"?discovery.coverage(r)+" · "+new Date(t.trafficAt).toLocaleTimeString():"Estimated without live traffic")+". Driving directions use mapped road rules. Check signs and closures.</p>":"")+routeClimb(r)+'</div>');
         if(r.climb?.profile)terrain.drawProfile($("#profile"),r.climb.profile);
     }
     let navState=null;
@@ -1052,7 +1085,69 @@
         if(hits.length)return list("Address results",hits.sort((a,b)=>distance(a.point,origin)-distance(b.point,origin)).slice(0,24));
         $(".content small").textContent="No address found"+(status?" · "+status:". Check the street and city.");
     }
-    let venues,retail;
+    let venues,retail,schoolIndex,queryController,placeIndex;
+    function signal(code){window.moquiIssueReport?.postMessage(code);}
+    async function discover(text,node,submitted){
+        queryController?.abort();
+        if(!node || !window.discovery || text.length<3)return;
+        const token=queryController=new AbortController();
+        const current=()=>node.isConnected && queryController===token && $("input").value.trim()===text.trim();
+        if(submitted)signal("I00");
+        const seen=new Set();
+        let privateMatch=false;
+        const show=([name,kind,lat,lon,town,state,address])=>{
+            const id=[name,lat,lon].join("|");
+            if(seen.has(id))return;
+            seen.add(id);
+            const detail=[kind,address,town,state].filter(Boolean).join(" · ");
+            node.append(sectionRow(name,detail,()=>select({name,kind:detail,point:project(lat,lon)})));
+            const status=$(".content small");
+            if(status && /^(Nothing found|No address|Searching offline)/.test(status.textContent))status.textContent="Places";
+        };
+        try{
+            const saved=pins.map(p=>[p.name,p.kind||"Saved",...degrees(p.point)]);
+            for(const hit of discovery.lookup(discovery.index(saved),text,degrees(gps||center)))show(hit.row);
+            privateMatch=seen.size>0;
+            if(!schoolIndex)schoolIndex=discovery.index(await (await fetch("/shell/start/schools.json")).json());
+            if(!current())return;
+            for(const hit of discovery.lookup(schoolIndex,text,degrees(gps||center)))show(hit.row);
+            if(submitted && !seen.size && !results.length){
+                if(!placeIndex){
+                    venues??=await (await fetch("/shell/start/venues.json")).json();
+                    if(!current())return;
+                    const built=await discovery.places(venues,current);
+                    if(!current())return;
+                    placeIndex=built;
+                }
+                if(!current())return;
+                for(const hit of discovery.matches(placeIndex,text,degrees(gps||center)))show(hit.row);
+            }
+            if(submitted)signal("D01");
+        }catch(_){if(current() && submitted)signal("D02");}
+        if(!submitted || !current())return;
+        const url=discovery.provider(localStorage.getItem("map.searchProvider"));
+        if(url && streaming && !privateMatch){
+            const timeout=setTimeout(()=>token.abort(),6000);
+            try{
+                const rows=await discovery.search(url,text,token.signal);
+                if(!current())return;
+                signal("S01");
+                rows.forEach(show);
+            }catch(_){
+                if(current()){signal("S02");toast("Online search unavailable. Showing local matches.");}
+            }finally{clearTimeout(timeout);}
+        }
+        if(current())signal(seen.size || results.length?"U01":"U00");
+    }
+    function setProvider(key,label){
+        const v=prompt(label+" · HTTPS endpoint. Leave blank to disable.",localStorage.getItem(key)||"");
+        if(v===null)return;
+        if(!v.trim())localStorage.removeItem(key);
+        else if(discovery.provider(v.trim()))localStorage.setItem(key,v.trim());
+        else return toast("Enter an HTTPS endpoint without credentials.");
+        if(key==="map.speedProvider")clearTraffic(trip);else queryController?.abort();
+        regions();
+    }
     async function branches(text,origin,bounds){
         if(!retail){
             const response=await fetch("/shell/start/retail.json");
@@ -1078,7 +1173,7 @@
             if(group?!group.kind.test(fold(kind)):!Number.isFinite(rank))return;
             if(city && ((town && fold(town)!==city.city)||(state && city.region && fold(state)!==city.region && fold(state)!==localMap.states[city.region])))return;
             const gap=distance(origin,point);
-            if(!city && gap>30000)return;
+            if(!city && !wide && gap>30000)return;
             if(results.some(h=>fold(h.name)===key && distance(h.point,point)<25))return;
             if(hits.some(h=>h.key===key && distance(h.point,point)<25))return;
             const detail=town && fold(address).includes(fold(town)+" "+fold(state))?address:[address,town,state].filter(Boolean).join(", ")||kind;
@@ -1151,7 +1246,7 @@
         clearTimeout(timer);
         const small=$(".content small");
         if(!live() || !small || !pendingStatus.test(small.textContent))return;
-        const found=results.length+others.length+areas.length+target.childElementCount+($("#business")?.childElementCount||0);
+        const found=($("#universal")?.childElementCount||0)+results.length+others.length+areas.length+target.childElementCount+($("#business")?.childElementCount||0);
         small.textContent=found?(outcome==="timeout"?"Results so far · Some maps did not answer":"Available offline"):
             outcome==="timeout"?"Nothing found in time. Some maps did not answer.":
             outcome==="error"?"Nothing found. Some maps could not be searched.":
@@ -1176,8 +1271,9 @@
             '<span>'+escape(p.name)+'<small>'+escape((p.note?p.note+" · ":"")+(p.postal?.locality||p.kind))+' · '+escape(regionName)+'</small></span></button>').join("");
         panel("Search results",areas.length?"Offline maps":results.length?regionName:"Searching offline maps…","",
             (!areas.length && q?button("near-name","travel_explore","Search this area","near-name"):"")+
-            '<div id="business"></div><div id="areas">'+areas.map(areaRow).join("")+'</div>'+local+'<div id="other"></div>');
+            '<div id="universal"></div><div id="business"></div><div id="areas">'+areas.map(areaRow).join("")+'</div>'+local+'<div id="other"></div>');
         const target=$("#other");
+        discover(text,$("#universal"),submitted);
         if(!q){
             if(!results.length)$(".content small").textContent="Enter a place or address";
             return;
@@ -1276,14 +1372,19 @@
                 try{if(await businessResults(text,target,wide))return;}catch(_){incomplete=true;}
             }
             if(target.isConnected && (submitted || q.length>=3 && !/\d/.test(q)) && !target.childElementCount && !areas.length && !others.length && !results.length && stream){
-                if(/\d/.test(text))return searchAddress(text,target).catch(()=>{if(target.isConnected)toast("Address tiles unavailable.");});
+                if(/\d/.test(text)){
+                    await searchAddress(text,target).catch(()=>{if(target.isConnected)toast("Address tiles unavailable.");});
+                    if(target.isConnected && $("#universal")?.childElementCount)$(".content small").textContent="Places";
+                    return;
+                }
+                if($("#universal")?.childElementCount){$(".content small").textContent="Places";return;}
                 if(wide){
                     $(".content small").textContent=$("#business").childElementCount?"Places":"Nothing found nearby or in saved maps.";
                     return;
                 }
                 if(q.length>=3)return nearbyPlaces(text);
             }
-            if(target.isConnected && !results.length)$(".content small").textContent=areas.length||others.length||target.childElementCount||$("#business").childElementCount?"Available offline":
+            if(target.isConnected && !results.length)$(".content small").textContent=areas.length||others.length||target.childElementCount||$("#universal")?.childElementCount||$("#business").childElementCount?"Available offline":
                 incomplete?"Nothing found. Some maps could not be searched.":"Nothing found in offline maps. Check coverage in Maps.";
         }),160);
     }
@@ -1553,6 +1654,20 @@
         case "retry-section":if(lastJob){const job=lastJob;lastJob=null;return backgroundJob(job);}return regions();
         case "stop-guide":stopGuide();return explore();
         case "guide":return startGuide();
+        case "trip-save":return (async()=>{
+            const route=itinerary;
+            if(!route?.line?.length)return;
+            try{
+                const parts=discovery.tripSections(route.line.map(p=>degrees(p)),discovery.downloadMode(route));
+                const installed=new Map((await streetStream.sections()).map(s=>[s.id,s]));
+                if(route!==itinerary)return;
+                const missing=parts.filter(part=>!streetStream.complete(installed.get(part.id)));
+                if(!missing.length)return toast("Area saved. Check directions offline before leaving.");
+                return confirmSection(missing,()=>{if(route===itinerary)explore();else regions();});
+            }catch(error){toast(error.message);return;}
+        })();
+        case "search-provider":return setProvider("map.searchProvider","Pelias search receives submitted queries when streaming is on");
+        case "speed-provider":return setProvider("map.speedProvider","Traffic service receives the road data release only");
         case "preview-route":if(itinerary && !tracking)journey.preview(field,data,itinerary,picked.name);return;
         case "mute":muted=!muted;if(muted)walkGuide.silence();trackRecorder.mute?.(muted);return explore();
         case "history":return list("Destination history",history());
@@ -1613,6 +1728,7 @@
             return;
         case "toggle-stream":
             streaming=!streaming;moved=streaming;
+            if(!streaming){queryController?.abort();clearTraffic(trip);}
             localStorage.setItem("map.stream",streaming?"on":"off");render();return regions();
         case "size-3":case "size-6":case "size-12":case "size-24":
             return confirmDownload({...candidate,km:Number(key.slice(5))});
@@ -1889,7 +2005,7 @@
     // The download names its elevation size before it starts. The size comes from the source file headers.
     function confirmSection(parts,back){
         const total=parts.reduce((n,p)=>n+streetStream.ranges(p.bounds).reduce((s,b)=>s+b.count,0),0);
-        panel("Download offline",parts.map(p=>p.name).join(", "),"",
+        panel("Download offline",parts.length>3?parts.length+" route sections":parts.map(p=>p.name).join(", "),"",
             "<p>Map: "+total.toLocaleString()+" tiles before reuse. Large regions can take several GB. Use Wi-Fi.</p>"+
             '<p id="dem-size">Elevation (Copernicus GLO-30, about 30 m): checking size…</p>'+
             "<p>Includes roads, places, addresses, contour lines and climb. Download a walking section separately for turn-by-turn routes.</p>"+
@@ -1901,6 +2017,7 @@
         const read=window.moquiDesktop?.packages?.overture;
         const ready=text=>{if(!note.isConnected)return;note.textContent=text;start.disabled=false;
             start.querySelector("small").textContent=parts.length+" section"+(parts.length===1?"":"s");};
+        if(parts.every(p=>p.elevation===false))return ready("Roads, places and addresses. Elevation skipped for driving.");
         if(!read)return ready("Elevation size unknown on this device.");
         let wait;
         Promise.race([Promise.all(parts.map(p=>streetStream.elevationPlan(p.bounds,read))),
@@ -2094,6 +2211,8 @@
             '<details><summary>Included sample maps</summary><div id="samples"></div></details>'+
             button("voice-model","volume_up","Offline voice","item")+
             '<details><summary>Map settings</summary>'+
+            button("search-provider","search","Global search · "+(localStorage.getItem("map.searchProvider")?"Configured":"Device index"))+
+            button("speed-provider","traffic","Traffic · "+(localStorage.getItem("map.speedProvider")?"Configured":"Off"))+
             button("toggle-stream","cloud","Stream map · "+(streaming?"On":"Off"))+
             '<small>Streaming saves recent tiles and sends visible map areas to Overture on AWS.</small>'+
             '<input id="map-file" type="file" accept=".json,application/json" hidden>'+
@@ -2137,7 +2256,7 @@
             }
         }).catch(()=>{});
         if(stream)streetStream.sections().then(items=>{
-            for(const item of items)target.prepend(sectionRow(item.name,streetStream.complete(item)?"Offline map with elevation · "+((item.bytes+(item.dem?.bytes||0))/1048576).toFixed(1)+" MB":
+            for(const item of items)target.prepend(sectionRow(item.name,streetStream.complete(item)?(item.elevation===false?"Offline road map · ":"Offline map with elevation · ")+((item.bytes+(item.dem?.bytes||0))/1048576).toFixed(1)+" MB":
                 item.done===item.total && !item.dem?"Offline map · "+(item.bytes/1048576).toFixed(1)+" MB · Add elevation":"Paused · Resume",
                 ()=>sectionMenu(item)));
         }).catch(()=>{});

@@ -209,7 +209,7 @@ window.modeRouter = (() => {
                 const shape = [forward ? start.point : end.point, ...start.e.shape.slice(Math.ceil(a), Math.floor(b) + 1), forward ? end.point : start.point];
                 const line = forward ? shape : shape.slice().reverse();
                 const length = Math.abs(S.lb - T.lb);
-                return result(mode, [{shape: line, length, name: start.e.name, time: length / speedOf(start.e)}], start, end);
+                return result(mode, [{shape: line, length, edge: start.e, name: start.e.name, time: length / speedOf(start.e)}], start, end);
             }
         }
         for (const s of seeds) { const d = {...s, id: -1 - seeds.indexOf(s), time: s.length / speedOf(s.edge)}; best.set(d.id, d.time); prev.set(d.id, null); push(d.time, d); }
@@ -241,8 +241,8 @@ window.modeRouter = (() => {
             }
         }
         if (!finish) return null;
-        const legs = [{shape: finish.tail, length: finish.length, name: end.e.name, time: finish.length / speedOf(end.e)}];
-        for (let d = finish.d; d; d = prev.get(d.id)) legs.push({shape: d.shape, length: d.length, name: d.edge.name, time: d.time});
+        const legs = [{shape: finish.tail, length: finish.length, edge: end.e, name: end.e.name, time: finish.length / speedOf(end.e)}];
+        for (let d = finish.d; d; d = prev.get(d.id)) legs.push({shape: d.shape, length: d.length, edge: d.edge, name: d.edge.name, time: d.time});
         legs.reverse();
         return result(mode, legs, start, end, finish.cost);
     }
@@ -252,7 +252,7 @@ window.modeRouter = (() => {
         const metres = legs.reduce((m, l) => m + l.length, 0);
         const steps = window.walkGuide.maneuvers(legs.filter(l => l.shape.length > 1).map(l => ({shape: l.shape, name: l.name, cost: l.length})));
         if (steps[0]) steps[0].label = {drive: "Start driving", bike: "Start cycling", walk: "Start walking"}[mode];
-        return {mode, line, metres, seconds: seconds ?? legs.reduce((s, l) => s + l.time, 0), steps, startGap: start.gap, endGap: end.gap, incomplete: false};
+        return {mode, line, metres, segments: mode==="drive"?legs.filter(l=>l.length>0).map(l=>l.edge):[], seconds: seconds ?? legs.reduce((s, l) => s + l.time, 0), steps, startGap: start.gap, endGap: end.gap, incomplete: false};
     }
     return {build, route, access, speed, carSpeeds, bikeSpeeds};
 })();
