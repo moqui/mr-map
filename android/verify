@@ -72,6 +72,10 @@ with zipfile.ZipFile(args.candidate) as archive:
         source = (voice if name=="transfer" else voice.parent/"offline") / (name+".js")
         if archive.read("assets/transfer/" + name + ".js") != source.read_bytes():
             parser.error(f"Wrong download worker asset {name}")
+    if any(n.lower().endswith((".onnx", ".gguf", ".pte")) for n in archive.namelist()):
+        parser.error("Model weights must stay outside the APK")
+    if archive.read("assets/models.txt") != (voice / "models.txt").read_bytes():
+        parser.error("Wrong model manifest")
     files = ["SHA256SUMS", "DIRECTIONS.sha256"]
     for line in (line for manifest in files for line in (voice / manifest).read_text().splitlines()):
         digest, name = line.split()

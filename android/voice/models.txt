@@ -1,0 +1,5 @@
+https://github.com/moqui/mr-map/releases/download/models-v1/
+206a8403baad4df7642156918a6ebe205798290d82f24d0d0119d7afa8a2738e 19349795 directions/en_US-ljspeech-medium.onnx
+0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98 7257753 voice/decoder.int8.onnx
+7d932213491ad355c6e5576705dc3494731a52af87d7a1b954559340147909d8 652916849 voice/encoder.int8.onnx
+a35eac38a22ebceb04d230ed7afe0d68f446ba6914a036b97f14fece95967e23 1735862 voice/joiner.int8.onnx

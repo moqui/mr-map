@@ -91,7 +91,7 @@ This simulation uses flat ground. It does not give driving directions or change 
 The app saves routed destinations on this device without automatic expiry. Other users of this installation can see them.
 Removing a map keeps its pins and history. Clearing app storage removes both.
 Typing searches locally. **Search online** checks public map tiles. Only **Search server** sends the query to your signed-in server and its configured search provider.
-Use **Maps → Offline voice → Test directions** to hear a sample turn. English guidance includes a local voice and fallback clips. English voice search works offline with the bundled model. Tap the microphone, allow access and speak. Pause to search or tap again to cancel.
+Use **Maps → Offline voice → Test directions** to hear a sample turn. English guidance includes a local voice and fallback clips. Android downloads speech models automatically over an unmetered connection. Voice search works offline after setup. Tap the microphone, allow access and speak. Pause to search or tap again to cancel.
 Review the [source comparison and field checks](plans/reference-comparison.md) before relying on a trip.
 
 ## Build from source
@@ -125,7 +125,7 @@ For Android, set `MOQUI_ANDROID_KEYSTORE`, `MOQUI_ANDROID_KEY_ALIAS` and `MOQUI_
 Run `runtime/components/addon/mr-map/android/build 0.1.14` from the framework root.
 Run `python3 android/regions/overview.py ~/.cache/map-overview` from the app repository to rebuild the Natural Earth overview with US Census place centers.
 The [Field Atlas artwork](android/res/drawable/chart_map.xml) and [adaptive icon](android/res/mipmap-anydpi-v26/ic_launcher.xml) are editable Android resources.
-See [offline voice](plans/voice.md) for embedded speech models and fallback cues.
+See [offline voice](plans/voice.md) for downloaded speech models and fallback cues.
 The [Parquet reader source](android/vendor/reader.js) and [rebuild script](android/vendor/rebuild) accompany the bundled library.
 Run `android/vendor/rebuild` with npm to regenerate it. The Android build uses the checked-in bundle.
 The phone [builds neighborhood maps](android/offline/download.js) locally. The [desktop compiler](android/regions/region.py) also supports custom regions.
@@ -158,3 +158,5 @@ The second command uploads the APK, data, notices and SHA-256 checksums to a new
 If verification fails, leave the draft unpublished and investigate the mismatch.
 Review the package, verify the notices and data, and add release notes.
 Publish the draft as a stable release. Check that Obtainium finds it and installs the update.
+
+Run `test/models.sh` with a JDK to check download recovery, checksum rejection and offline reuse.

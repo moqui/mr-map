@@ -1,5 +1,6 @@
 package org.moqui.mobile
 
+import org.moqui.models.ModelJob
 import android.Manifest
 import android.annotation.SuppressLint
 import android.media.AudioFormat
@@ -58,9 +59,10 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
     }
 
     private fun synthesize(text: String): String {
+        if (!ModelJob.ready("directions/")) return ""
         val engine = synthesizer ?: OfflineTts(null, OfflineTtsConfig(
             model = OfflineTtsModelConfig(vits = OfflineTtsVitsModelConfig(
-                model = speechFile("en_US-ljspeech-medium.onnx"),
+                model = ModelJob.path("directions/en_US-ljspeech-medium.onnx"),
                 tokens = speechFile("tokens.txt"),
                 lexicon = speechFile("lexicon.txt")
             ), numThreads = 2)
@@ -78,6 +80,7 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
     }
 
     fun attach(view: WebView) {
+        ModelJob.schedule(activity)
         activity.lifecycle.addObserver(this)
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         TransferControl.attach(view,activity)
@@ -110,10 +113,21 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
             val parts = message.data?.split(':') ?: return@addWebMessageListener
             val id = parts.getOrNull(1)?.toIntOrNull() ?: return@addWebMessageListener
             when (parts.first()) {
+                "status" -> {
+                    ModelJob.schedule(activity)
+                    run {
+                        val request = Request(id, reply)
+                        request.send("status", "Directions: " + ModelJob.status("directions/") +
+                            "\nVoice search: " + ModelJob.status("voice/"))
+                    }
+                }
                 "cancel" -> if (current?.id == id) current = null
                 "start" -> {
                     val request = Request(id, reply)
-                    if (asking || current != null || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    if (!ModelJob.ready("voice/")) {
+                        ModelJob.schedule(activity)
+                        request.send("preparing")
+                    } else if (asking || current != null || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                         request.send("busy")
                     } else {
                         current = request
@@ -173,11 +187,11 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
         val frames = LinkedBlockingQueue<FloatArray>()
         val recorder = thread(name = "Voice capture") { capture(request, frames) }
         try {
-            val recognizer = OnlineRecognizer(activity.assets, OnlineRecognizerConfig(
+            val recognizer = OnlineRecognizer(null, OnlineRecognizerConfig(
                 modelConfig = OnlineModelConfig(
-                    transducer = OnlineTransducerModelConfig(encoder = "voice/encoder.int8.onnx",
-                        decoder = "voice/decoder.int8.onnx", joiner = "voice/joiner.int8.onnx"),
-                    tokens = "voice/tokens.txt", numThreads = 2), enableEndpoint = true))
+                    transducer = OnlineTransducerModelConfig(encoder = ModelJob.path("voice/encoder.int8.onnx"),
+                        decoder = ModelJob.path("voice/decoder.int8.onnx"), joiner = ModelJob.path("voice/joiner.int8.onnx")),
+                    tokens = ModelJob.tokens(activity), numThreads = 2), enableEndpoint = true))
             try {
                 val stream = recognizer.createStream()
                 try {

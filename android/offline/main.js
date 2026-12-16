@@ -1395,6 +1395,7 @@
             if(state==="partial")return toast(text);
             stopVoice();
             if(state==="cancelled")return;
+            if(state==="preparing")return toast("Voice search downloads automatically on unmetered Wi-Fi. Type a place for now.");
             if(state==="denied")return toast("Allow microphone access in Android app settings to search by voice.");
             if(state==="busy" || state==="microphone")return toast("Microphone unavailable. Try again.");
             const query=(text||"").trim().replace(/^(find|search for)\s+/i,"").replace(/[.?!]+$/,"").trim();
@@ -1766,9 +1767,18 @@
         };
     }
     function voiceModel(){
-        panel("Offline voice",window.localDirections?"English · Included on this device":"English · Direction clips",
+        panel("Offline voice","English · Direction clips included",
             button("voice-test","play_arrow","Test directions","primary")+button("voice-stop","stop","Stop"),
-            "<p>Tap the microphone to search. Tap a walking step to hear it. Keep the map open during guidance.</p>");
+            "<p id='model-status' style='white-space:pre-line'></p><p>Tap the microphone to search. Tap a walking step to hear it. Keep the map open during guidance.</p>"+
+            (window.localVoice?button("voice-model","refresh","Refresh status","item"):""));
+        const bridge=window.localVoice, output=$("#model-status");
+        if(!bridge || recorder || !output)return;
+        const id=++voiceSeq;
+        bridge.onmessage=event=>{
+            const reply=JSON.parse(event.data);
+            if(reply.id===id && reply.state==="status" && output.isConnected)output.textContent=reply.text;
+        };
+        bridge.postMessage("status:"+id);
     }
     let candidate,job,transfer="";
     function nearby(){

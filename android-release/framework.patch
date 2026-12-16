@@ -1433,10 +1433,11 @@ index d099592ee..1aefe8ae1 100644
      <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
      <!-- A call keeps its microphone and camera when the app is left (CallService, plans/archive/Comms-Messaging.md §8.2). -->
      <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-@@ -137,6 +140,11 @@
+@@ -137,6 +140,12 @@
          android:label="${appLabel}"
          android:theme="@style/Theme.moqui_mobile"
          android:usesCleartextTraffic="${usesCleartextTraffic}">
++        <service android:name="org.moqui.models.ModelJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
 +        <service android:name="org.moqui.mobile.MapTransfer" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync" />
 +        <service android:name="org.moqui.mobile.MapGuide" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="location" />
 +        <receiver android:name="org.moqui.mobile.MapBoot" android:exported="false">

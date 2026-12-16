@@ -1,4 +1,4 @@
-test("First-run voice search uses the embedded recognizer and the offline place index",async()=>{
+test("Voice search handles setup before using the offline place index",async()=>{
     const field=document.getElementById("field"),get=s=>field.querySelector(s);
     if(!get("canvas"))await new Promise(resolve=>{
         const observer=new MutationObserver(()=>{if(get("canvas")){observer.disconnect();resolve();}});
@@ -13,6 +13,10 @@ test("First-run voice search uses the embedded recognizer and the offline place 
         const id=Number(messages.at(-1).split(":")[1]), send=localVoice.onmessage;
         return (state,text="")=>send({data:JSON.stringify({id,state,text})});
     };
+    mic();
+    reply()("preparing");
+    assert.ok(get(".notice").textContent.includes("unmetered"));
+    assert.equal(get("input").value,"");
     const before=requests.length;
     mic();
     assert.ok(messages.at(-1).startsWith("start:"));

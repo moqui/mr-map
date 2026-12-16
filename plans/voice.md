@@ -5,19 +5,21 @@
 Tap the microphone and grant audio permission. Say a place, address or category. Pause to search.
 Tap the microphone again or type to cancel. Audio stays in memory on the device for one request.
 The app stops capture after 15 seconds or when it leaves the foreground.
-The APK includes [NVIDIA Nemotron Speech Streaming English 0.6B](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b).
-The [build script](../android/voice/prepare) checks the archive, model files and sherpa-onnx runtime against pinned SHA-256 values.
-The English model adds about 632 MiB. It needs no account, network or extra download.
+The app downloads [NVIDIA Nemotron Speech Streaming English 0.6B](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b).
+The installer checks [file sizes and SHA-256 digests](../android/voice/models.txt) before it activates each model.
+Voice search needs about 632 MiB. The first launch schedules setup on an unmetered connection.
+Android resumes interrupted transfers. Open **Maps → Offline voice** to check progress.
+The files stay in private storage across updates. Clearing app data removes them. Type a place during setup.
 Review the [model and runtime notices](../android/voice/licenses/Notice.txt).
 Check the transcript before selecting a destination. Voice search cannot share a location or start navigation.
 
 
 ## Spoken walking directions
 
-Android includes [Bryce Beattie’s public-domain LJSpeech medium voice](https://brycebeattie.com/files/tts/).
+Android downloads [Bryce Beattie’s public-domain LJSpeech medium voice](https://brycebeattie.com/files/tts/).
 The APK uses the [sherpa-onnx quantized Piper model](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models).
 The build converts [CMUdict](https://github.com/cmusphinx/cmudict/tree/74790861f652b15e4ac49015a90074ad62a27690) pronunciations to IPA and checks each asset.
-These files add about 24 MiB. No microphone access or account is required to hear a turn.
+The voice download needs about 19 MiB. The app includes pronunciation data and short fallback clips. No microphone access or account is required to hear a turn.
 Names outside the English dictionary may sound incomplete. Check the street label on the map.
 
 Select a route. Open **Steps** and tap an instruction to preview its street name and distance.
@@ -50,8 +52,8 @@ Advance warnings depend on the travel mode and speed: 50 m when walking, 200 and
 
 ## Device checks
 
-1. Install the APK. Disconnect the phone before first launch. Preview two named turns and verify the spoken distances and names.
-2. Leave the phone offline. Change areas and verify the same model works without a new download.
+1. Start offline. Check the fallback clips. Connect to Wi-Fi and let setup finish. Preview two named turns.
+2. Disconnect the phone. Change areas and verify the same model works without a new download.
 3. Mute during a preview, then reroute. Verify that no late recording from the old route plays.
 4. Simulate a failed synthesis request. Verify that packaged cues still play.
 5. Check GPS loss and a forced off-route change. Confirm that the next instruction belongs to the updated route.
