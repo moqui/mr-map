@@ -624,6 +624,7 @@
         clearTimeout(t.expiry);
         if(!t.trafficAt)return;
         t.trafficAt=null;
+        t.trafficNote=streaming?"Traffic expired":"Offline";
         discovery.clearTraffic(t.graph);
         if(trip!==t || tracking)return;
         planModes(t,"drive").then(()=>{
@@ -645,6 +646,7 @@
                 t.graph=modeRouter.build(built.pieces,project);
                 t.missing=built.missing;
                 const traffic=window.discovery?.provider(localStorage.getItem("map.speedProvider"));
+                t.trafficNote=!streaming?"Offline":!traffic?"Traffic service not configured":"Checking traffic";
                 if(traffic && streaming){
                     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),3000);
                     t.request=controller;
@@ -659,7 +661,11 @@
                                 }
                             });
                         }
-                    }).catch(()=>{}).finally(()=>clearTimeout(timer));
+                        else t.trafficNote="No matching recent road speeds";
+                    }).catch(()=>{t.trafficNote="Traffic service unavailable";}).finally(()=>{
+                        clearTimeout(timer);
+                        if(trip===t && !tracking && t.mode==="drive" && $(".trip") && !t.trafficAt)tripSheet();
+                    });
                 }
             }
             for(const m of mode?[mode]:["drive","bike"]){
@@ -702,7 +708,7 @@
         panel(duration(seconds(r))+" · "+metres(r.metres),modeNames[mode]+" · Arrive "+clock(seconds(r)),
             button("guide","navigation","Start","primary")+button("steps","format_list_numbered","Steps")+button("trip-stop","add_location_alt","Add stop")+button("trip-save","download","Save route area")+
                 button("preview-route","view_in_ar","3D preview")+button("clear","close","End route"),
-            '<div class="trip">'+ends+'<div class="modes" role="tablist">'+tabs+'</div>'+note+(mode==="drive"?"<p>"+(t.trafficAt && discovery.coverage(r)!=="Estimated without live traffic"?discovery.coverage(r)+" · "+new Date(t.trafficAt).toLocaleTimeString():"Estimated without live traffic")+". Driving directions use mapped road rules. Check signs and closures.</p>":"")+routeClimb(r)+'</div>');
+            '<div class="trip">'+ends+'<div class="modes" role="tablist">'+tabs+'</div>'+note+(mode==="drive"?"<p>"+discovery.trafficStatus(r,t)+". Driving directions use mapped road rules. Check signs and closures.</p>":"")+routeClimb(r)+'</div>');
         if(r.climb?.profile)terrain.drawProfile($("#profile"),r.climb.profile);
     }
     let navState=null;
@@ -1108,10 +1114,12 @@
             const saved=pins.map(p=>[p.name,p.kind||"Saved",...degrees(p.point)]);
             for(const hit of discovery.lookup(discovery.index(saved),text,degrees(gps||center)))show(hit.row);
             privateMatch=seen.size>0;
-            if(!schoolIndex)schoolIndex=discovery.index(await (await fetch("/shell/start/schools.json")).json());
-            if(!current())return;
-            for(const hit of discovery.lookup(schoolIndex,text,degrees(gps||center)))show(hit.row);
-            if(submitted && !seen.size && !results.length){
+            try{
+                if(!schoolIndex)schoolIndex=discovery.index(await (await fetch("/shell/start/schools.json")).json());
+                if(!current())return;
+                for(const hit of discovery.lookup(schoolIndex,text,degrees(gps||center)))show(hit.row);
+            }catch(_){if(!current())return;if(submitted)signal("D02");}
+            if(submitted && !privateMatch){
                 if(!placeIndex){
                     venues??=await (await fetch("/shell/start/venues.json")).json();
                     if(!current())return;
@@ -1136,6 +1144,10 @@
             }catch(_){
                 if(current()){signal("S02");toast("Online search unavailable. Showing local matches.");}
             }finally{clearTimeout(timeout);}
+        }
+        if(current() && !seen.size && !results.length && !url && streaming){
+            node.append(sectionRow("Search beyond saved maps","Set up global search · Sends submitted searches only",()=>
+                setProvider("map.searchProvider","Pelias search receives submitted queries when streaming is on")));
         }
         if(current())signal(seen.size || results.length?"U01":"U00");
     }

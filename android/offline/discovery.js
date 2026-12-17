@@ -1,6 +1,6 @@
 // Search records independently of displayed tiles. External search requires an explicit endpoint.
 window.discovery=(()=>{
-    const aliases={west:"w",east:"e",north:"n",south:"s",drive:"dr",road:"rd",street:"st",avenue:"ave",boulevard:"blvd"};
+    const aliases={west:"w",east:"e",north:"n",south:"s",drive:"dr",road:"rd",street:"st",avenue:"ave",boulevard:"blvd",terrace:"ter",lane:"ln",court:"ct",parkway:"pkwy",highway:"hwy",northeast:"ne",northwest:"nw",southeast:"se",southwest:"sw"};
     const normalize=s=>String(s||"").normalize("NFKD").toLowerCase().replace(/\p{M}/gu,"").replace(/[^\p{L}\p{N}]+/gu," ").trim().split(" ").map(x=>aliases[x]||x).join(" ");
     function close(a,b){
         if(a.length<5 || Math.abs(a.length-b.length)>1 || /\d/.test(a+b))return false;
@@ -18,7 +18,10 @@ window.discovery=(()=>{
     function lookup(records,text,[lat,lon]){
         const q=normalize(text),terms=q.split(" "),hits=[];
         if(q.length<3)return hits;
+        // A number in the address must match the house number, not a route or ZIP code.
+        const house=/^([0-9]+) /.exec(q)?.[1];
         for(const {row,label,street,words} of records){
+            if(house && /^\d+ /.test(street) && !street.startsWith(house+" ") && !label.startsWith(q))continue;
             let score=label===q||street===q?0:label.startsWith(q+" ")||street.startsWith(q+" ")?1:2;
             if(score===2){
                 for(const term of terms){
@@ -54,6 +57,11 @@ window.discovery=(()=>{
         if(!lists.length)return [];
         const rows=lists.sort((a,b)=>a.length-b.length)[0];
         return lookup(index(rows),text,point);
+    }
+    function trafficStatus(route, trip){
+        if(trip.trafficAt && coverage(route)!=="Estimated without live traffic")
+            return coverage(route)+" · "+new Date(trip.trafficAt).toLocaleTimeString();
+        return "Estimated without live traffic · "+(trip.trafficNote||"No traffic data");
     }
     function provider(value){
         if(!value)return null;
@@ -135,5 +143,5 @@ window.discovery=(()=>{
         }
         return [...cells.values()];
     }
-    return {tripSections,index,lookup,places,matches,provider,request,search,applyTraffic,clearTraffic,coverage,downloadMode};
+    return {tripSections,index,lookup,places,matches,provider,request,search,applyTraffic,clearTraffic,coverage,trafficStatus,downloadMode};
 })();
