@@ -513,7 +513,9 @@ window.streetStream=(()=>{
                 // A cached empty tile must not hide an installed street. Tile interiors do not overlap.
                 if(theme==="transportation" && roadCoverage && shapes.some(s=>["road","main","trail"].includes(s.kind)))
                     roadCoverage.push([u,v,r,b]);
-                ctx.save();ctx.beginPath();ctx.rect(u,v,r-u,b-v);ctx.clip();
+                // Clip to the tile's four corners, so a turned map (heading up while driving) keeps whole tiles.
+                const ne=screen(lat(tile.y,tile.n),lon(tile.x+1,tile.n)),sw=screen(lat(tile.y+1,tile.n),lon(tile.x,tile.n));
+                ctx.save();ctx.beginPath();ctx.moveTo(u,v);ctx.lineTo(...ne);ctx.lineTo(r,b);ctx.lineTo(...sw);ctx.closePath();ctx.clip();
                 ctx.lineCap=ctx.lineJoin="round";
                 for(const {kind,points,label,holes,cls} of shapes){
                     if(kind==="waterpoint"){

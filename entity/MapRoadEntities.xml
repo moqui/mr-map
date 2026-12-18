@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Road reports, anonymous traffic speeds and road-agency incident sources for driving (plans/drive-ux.md, steps 10-11). -->
+<entities xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-entity-definition.xsd">
+    <!-- A report on the road: police, crash, hazard, closure or speed camera, from a driver (Crowd) or an agency feed
+        (Feed). A crowd report lives for its type's time after its last confirmation; two "not there" votes clear it.
+        A feed report follows its feed: it goes when the feed no longer lists it. No user is stored. -->
+    <entity entity-name="MapRoadReport" package="mr.map">
+        <field name="reportId" type="id" is-pk="true"/>
+        <field name="reportType" type="text-short"><description>police, crash, hazard, closure or camera</description></field>
+        <field name="latitude" type="number-decimal"/>
+        <field name="longitude" type="number-decimal"/>
+        <field name="heading" type="number-integer"><description>The reporter's direction of travel, degrees from north</description></field>
+        <field name="statusId" type="text-short"><description>Active, Cleared or Expired</description></field>
+        <field name="sourceType" type="text-short"><description>Crowd or Feed</description></field>
+        <field name="sourceId" type="id"><description>The MapIncidentSource of a feed report</description></field>
+        <field name="externalId" type="text-medium"><description>The feed's own ID of the event</description></field>
+        <field name="description" type="text-medium"/>
+        <field name="createdDate" type="date-time"/>
+        <field name="lastConfirmedDate" type="date-time"/>
+        <field name="expireDate" type="date-time"/>
+        <field name="confirmCount" type="number-integer"/>
+        <field name="clearCount" type="number-integer"/>
+        <index name="MAP_ROAD_REPORT_AREA"><index-field name="statusId"/><index-field name="latitude"/><index-field name="longitude"/></index>
+        <index name="MAP_ROAD_REPORT_EXT"><index-field name="sourceId"/><index-field name="externalId"/></index>
+    </entity>
+    <!-- One vote per reporter and report: Create, Confirm or Clear. voterHash is a keyed hash of the user, so one
+        person cannot confirm or clear a report twice and cannot flood an area, and the report holds no account. -->
+    <entity entity-name="MapRoadReportVote" package="mr.map">
+        <field name="reportId" type="id" is-pk="true"/>
+        <field name="voterHash" type="text-medium" is-pk="true"/>
+        <field name="vote" type="text-short"/>
+        <field name="voteDate" type="date-time"/>
+        <field name="reportType" type="text-short"/>
+        <field name="latitude" type="number-decimal"/>
+        <field name="longitude" type="number-decimal"/>
+        <index name="MAP_ROAD_VOTE_VOTER"><index-field name="voterHash"/><index-field name="voteDate"/></index>
+    </entity>
+    <!-- Anonymous speeds by Overture road segment and 5-minute bucket: the count and the sum of the samples, with the
+        segment's middle rounded to about 100 m for the area filter. No user, device or trip is stored. A speed is
+        published only from 3 samples in the last 30 minutes. -->
+    <entity entity-name="MapRoadSpeed" package="mr.map">
+        <field name="segmentId" type="text-medium" is-pk="true"/>
+        <field name="bucketStart" type="date-time" is-pk="true"/>
+        <field name="sampleCount" type="number-integer"/>
+        <field name="speedTotal" type="number-decimal"/>
+        <field name="latitude" type="number-decimal"/>
+        <field name="longitude" type="number-decimal"/>
+        <index name="MAP_ROAD_SPEED_AREA"><index-field name="bucketStart"/><index-field name="latitude"/><index-field name="longitude"/></index>
+    </entity>
+    <!-- A road-agency feed of incidents, closures and road work for one region. feedFormat: wzdx (Work Zone Data
+        Exchange GeoJSON, the USDOT registry), udot (the Utah DOT Traffic API) or ibi511 (511 APIs on the same shape).
+        keyName names the server property that holds the feed's key, and keyName_url the base URL it may go to: the
+        host sends the key as the keyParameter header, the script never reads it, and it is never in data or in this
+        repository. A feed that needs a key with none set is skipped and says so. socrata-cad is a city's open police
+        dispatch feed (calls with a unit on scene), shown as police activity. -->
+    <entity entity-name="MapIncidentSource" package="mr.map">
+        <field name="sourceId" type="id" is-pk="true"/>
+        <field name="regionName" type="text-medium"/>
+        <field name="feedFormat" type="text-short"/>
+        <field name="feedUrl" type="text-long"/>
+        <field name="keyName" type="text-medium"/>
+        <field name="keyParameter" type="text-short"><description>The header that carries the key (Authorization by default)</description></field>
+        <field name="pollMinutes" type="number-integer"/>
+        <field name="enabled" type="text-indicator"/>
+        <field name="attribution" type="text-medium"/>
+        <field name="lastPollDate" type="date-time"/>
+        <field name="lastStatus" type="text-medium"/>
+        <field name="lastCount" type="number-integer"/>
+    </entity>
+    <!-- Calls to a paid traffic provider per month, so the server stops at its limit (MapRoad.js roadInfo). -->
+    <entity entity-name="MapProviderUsage" package="mr.map">
+        <field name="providerId" type="text-short" is-pk="true"/>
+        <field name="month" type="text-short" is-pk="true"><description>yyyy-MM, UTC</description></field>
+        <field name="callCount" type="number-integer"/>
+    </entity>
+</entities>

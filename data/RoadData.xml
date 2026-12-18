@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Driving (plans/drive-ux.md steps 10-11): the jobs that read road-agency feeds and expire old reports and speeds,
+    and the feeds per region. The keyless WZDx feeds come from the USDOT WZDx Feed Registry
+    (datahub.transportation.gov 69qe-yiui, needapikey false, no token in the URL). A feed with a key names the server
+    property that holds it (keyName): set it on the server, never here. With no key set, the job skips that feed and
+    its status says so. Speed cameras and police come from driver reports only. -->
+<entity-facade-xml type="seed">
+    <moqui.service.job.ServiceJob jobName="import_MapIncidentFeeds" description="Read the road-agency incident and work zone feeds that are due"
+            serviceName="mr.map.MapRoadServices.import#IncidentFeeds" cronExpression="0 0/5 * * * ?" paused="N" transactionTimeout="1800"/>
+    <moqui.service.job.ServiceJob jobName="expire_MapRoadData" description="Expire road reports and delete old reports, speeds and votes"
+            serviceName="mr.map.MapRoadServices.expire#RoadData" cronExpression="0 0/10 * * * ?" paused="N" transactionTimeout="600"/>
+    <!-- Utah: the UDOT Traffic API (events: crashes, closures, road work). Free with a developer key from
+        udottraffic.utah.gov/developers; 10 calls per 60 s, and this polls once in 2 minutes. Set the properties
+        mr_map_udot_auth (the key) and mr_map_udot_auth_url (https://udottraffic.utah.gov/api/) on the server. UDOT takes
+        its key only in the URL (keyParameter "?key"), and the server sends a key only as a header, so the job says so
+        and waits for a framework property URL parameter. -->
+    <mr.map.MapIncidentSource sourceId="UDOT_EVENTS" regionName="Utah" feedFormat="udot" feedUrl="https://udottraffic.utah.gov/api/v2/get/event?format=json"
+            keyName="mr_map_udot_auth" keyParameter="?key" pollMinutes="2" enabled="Y" attribution="Incidents: Utah Department of Transportation"/>
+    <!-- Police activity: open city dispatch feeds with a unit on scene, at the intersection (crowd reports stay the
+        main police source). San Francisco: Law Enforcement Dispatched Calls for Service, Real-Time, ODC PDDL, updated
+        every 10 minutes and 10 minutes late. Dallas publishes active calls too, but without coordinates. -->
+    <mr.map.MapIncidentSource sourceId="CAD_SF" regionName="San Francisco" feedFormat="socrata-cad" pollMinutes="10" enabled="Y"
+            feedUrl="https://data.sf.gov/resource/gnap-fj3t.json?%24limit=2000&amp;%24where=close_datetime%20IS%20NULL%20AND%20onscene_datetime%20IS%20NOT%20NULL%20AND%20intersection_point%20IS%20NOT%20NULL"
+            attribution="Police activity: City and County of San Francisco open data (DataSF)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_IA" regionName="Iowa" feedFormat="wzdx" feedUrl="https://iowa-atms.cloud-q-free.com/api/rest/dataprism/wzdx/wzdxfeed" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Iowa DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_MN" regionName="Minnesota" feedFormat="wzdx" feedUrl="https://mn.carsprogram.org/carsapi_v1/api/wzdx" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Minnesota DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_MD" regionName="Maryland" feedFormat="wzdx" feedUrl="https://filter.ritis.org/wzdx_v4.1/mdot.geojson" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Maryland DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_AZ_MARICOPA" regionName="Arizona (Maricopa County)" feedFormat="wzdx" feedUrl="https://wzdxapi.aztech.org/construction" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Maricopa County DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_MO" regionName="Missouri" feedFormat="wzdx" feedUrl="https://traveler.modot.org/timconfig/feed/desktop/mo_wzdx.json" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Missouri DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_WI" regionName="Wisconsin" feedFormat="wzdx" feedUrl="https://511wi.gov/api/wzdx" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Wisconsin DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_HI" regionName="Hawaii" feedFormat="wzdx" feedUrl="https://ai.blyncsy.io/wzdx/hidot/feed" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Hawaii DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_WA" regionName="Washington" feedFormat="wzdx" feedUrl="https://wzdx.wsdot.wa.gov/api/v4/WorkZoneFeed" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Washington State DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_KY" regionName="Kentucky" feedFormat="wzdx" feedUrl="https://storage.googleapis.com/kytc-its-2020-openrecords/public/feeds/WZDx/kytc_wzdx_v4.1.geojson" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Kentucky Transportation Cabinet (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_NJ" regionName="New Jersey" feedFormat="wzdx" feedUrl="https://smartworkzones.njit.edu/nj/wzdx" pollMinutes="15" enabled="Y"
+            attribution="Work zones: New Jersey Institute of Technology (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_KS" regionName="Kansas" feedFormat="wzdx" feedUrl="https://kscars.kandrive.gov/carsapi_v1/api/wzdx" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Kansas DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_DE" regionName="Delaware" feedFormat="wzdx" feedUrl="https://wzdx.e-dot.com/del_dot_feed_wzdx_v4.1.geojson" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Delaware DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_LA" regionName="Louisiana" feedFormat="wzdx" feedUrl="https://wzdx.e-dot.com/la_dot_d_feed_wzdx_v4.1.geojson" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Louisiana DOTD (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_ID" regionName="Idaho" feedFormat="wzdx" feedUrl="https://511.idaho.gov/api/wzdx" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Idaho Transportation Department (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_IN" regionName="Indiana" feedFormat="wzdx" feedUrl="https://in.carsprogram.org/carsapi_v1/api/wzdx" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Indiana DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_NNE" regionName="New Hampshire, Vermont, Maine" feedFormat="wzdx" feedUrl="https://api.dx.ne-compass.com/wzdx-latest/" pollMinutes="15" enabled="Y"
+            attribution="Work zones: NHDOT, VTrans, MaineDOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_MS" regionName="Mississippi" feedFormat="wzdx" feedUrl="https://api.mdottraffic.com/prod/v3/data/wzdx" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Mississippi DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_ND" regionName="North Dakota" feedFormat="wzdx" feedUrl="https://travelfiles.dot.nd.gov/geojson_nc/wzdx_geojson.json" pollMinutes="15" enabled="Y"
+            attribution="Work zones: North Dakota DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_FL" regionName="Florida" feedFormat="wzdx" feedUrl="https://api.depot.fdot.gov/wzdx-latest" pollMinutes="15" enabled="Y"
+            attribution="Work zones: Florida DOT (WZDx)"/>
+    <mr.map.MapIncidentSource sourceId="WZDX_SD" regionName="South Dakota" feedFormat="wzdx" feedUrl="https://sd.cdn.iteris-atis.com/wzdx/sd_wzdx_v1.geojson" pollMinutes="15" enabled="Y"
+            attribution="Work zones: South Dakota DOT (WZDx)"/>
+</entity-facade-xml>

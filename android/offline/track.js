@@ -3,6 +3,14 @@
 // A point is [lat, lon, altitude or null, accuracy, time, gap]: `gap` marks the first point after a pause.
 window.trackRecorder = (() => {
     const port = window.mapGuide;
+    // Drive events and page errors go to the Android log (tag MapPage) on a test device: never a position history.
+    if (port) {
+        const send = text => { try { port.postMessage(JSON.stringify({type: "log", text: String(text).slice(0, 3000)})); } catch (_) {} };
+        const info = console.info.bind(console);
+        console.info = (...a) => { info(...a); if (/^MRMAP/.test(String(a[0]))) send(a[0]); };
+        window.addEventListener("error", e => send("error " + e.message + " " + (e.filename || "").split("/").pop() + ":" + e.lineno));
+        window.addEventListener("unhandledrejection", e => send("rejection " + (e.reason?.stack || e.reason)));
+    }
     const waiting = new Map(), listeners = new Set();
     if (port) port.onmessage = event => {
         let m;
@@ -145,6 +153,8 @@ window.trackRecorder = (() => {
         guide(route) { port?.postMessage(JSON.stringify({type: "guide", route})); },
         stopGuide() { port?.postMessage(JSON.stringify({type: "stop-guide"})); },
         mute(value) { port?.postMessage(JSON.stringify({type: "mute", value: !!value})); },
+        // Reports ahead on the driving route, said by the service: [{id, along, text}].
+        alerts(list) { port?.postMessage(JSON.stringify({type: "alerts", alerts: list})); },
         visible(value) {
             port?.postMessage(JSON.stringify({type: "visible", value}));
             if (!native) { if (value) follow(); }

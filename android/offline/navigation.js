@@ -95,7 +95,7 @@ window.walkGuide = (() => {
     function instruction(kind,step,remaining){
         if(!step || !Object.hasOwn(labels,step.cue))return "";
         const name=String(step.name || "").replace(/[<>\x00-\x1F]/g," ").replace(/\s+/g," ").trim().slice(0,100);
-        const street=/^(footway|path|pedestrian|residential|unclassified|tertiary|secondary|primary|trunk|cycleway|track|bridleway|service|living_street|unknown)$/i.test(name)
+        const street=/^(footway|path|pedestrian|residential|unclassified|tertiary|secondary|primary|trunk|motorway|cycleway|track|bridleway|service|living_street|unknown)$/i.test(name)
             ? "" : name.toLowerCase()==="steps" ? "the steps" : name;
         const onto=step.cue==="straight" || step.cue==="start" ? " on " : " onto ";
         const action=labelOf(step)+(street?onto+street:"");
@@ -246,5 +246,14 @@ window.walkGuide = (() => {
             play([sounds[kind]]);
         }
     }
-    return {turn,maneuvers,progress,tracker,enable,say,silence,reset,prepare,instruction,cueDistances};
+    // A full sentence (driving cues): the device voice when it answers in time, else the short "ahead" clip.
+    async function speakText(text){
+        if(!ctx || !text)return;
+        silence();
+        const current=playback;
+        const audio=generated.get(text) || await Promise.race([request(text),new Promise(done=>setTimeout(()=>done(null),2500))]);
+        if(current!==playback)return;
+        if(audio)play([audio]);else if(sounds?.ahead)play([sounds.ahead]);
+    }
+    return {turn,maneuvers,progress,tracker,enable,say,silence,reset,prepare,instruction,cueDistances,speakText};
 })();

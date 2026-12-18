@@ -58,6 +58,13 @@
         {title:"Hot springs",query:/^(?:(?:natural )?(?:hot|thermal|geothermal|mineral hot) springs?|onsens?)$/,
             kind:/^(?:(?:natural )?(?:hot|thermal|geothermal|mineral hot) springs?|onsens?)$/,
             named:/\b(?:(?:hot|thermal|geothermal) springs?|onsen)\b/},
+        // Driving: fuel, groceries, parking, EV charging and rest stops (Overture basic categories, with spaces).
+        {title:"Gas",query:/^(gas( stations?)?|fuel|petrol( stations?)?|filling stations?|service stations?)$/,kind:/^(gas station|fuel station|petrol station|filling station|truck stop|gas)$/,drive:true},
+        {title:"Grocery",query:/^(grocery( stores?)?|groceries|supermarkets?|food stores?)$/,kind:/^(grocery store|supermarket|grocery|food market|hypermarket)$/,drive:true},
+        {title:"Parking",query:/^(parking( lots?| garages?| areas?)?|car parks?)$/,kind:/^(parking|parking lot|parking garage|car park|parking area|parking space)$/,drive:true},
+        {title:"EV charging",query:/^(ev( charging| chargers?)?|chargers?|charging( stations?)?|ev charging stations?|electric (vehicle|car) charging)$/,
+            kind:/^(ev charging station|electric vehicle charging station|charging station|car charging station)$/,drive:true},
+        {title:"Rest stops",query:/^(rest (stops?|areas?)|service areas?)$/,kind:/^(rest area|rest stop|service area|highway rest area)$/,drive:true},
         {title:"Coffee",query:/^(coffee( shops?| houses?)?|cafes?|caffe|espresso)$/,kind:/^(cafe|coffee shop|coffee house|espresso bar|coffee roaster|coffee and tea)$/},
         {title:"Restaurants",query:/^(restaurants?|food|places to eat|dining)$/,kind:/(^| )restaurant$|^(diner|pizzeria|food truck|food court|fast food|pizza)$/},
         {title:"Trails",query:/^(?:(?:hiking|walking|bike|biking|running|nature) )?(?:trails?|paths?)$|^hikes?$/,

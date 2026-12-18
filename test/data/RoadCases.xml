@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic drivers for MapRoad.spec.js. The positions are near 0.5°S 20.5°E, no real place. -->
+<entity-facade-xml type="test">
+    <moqui.security.UserAccount userId="MAP_ROAD_ONE" username="map.road.one" userFullName="Test Driver One" emailAddress="road.one@example.invalid"/>
+    <moqui.security.UserAccount userId="MAP_ROAD_TWO" username="map.road.two" userFullName="Test Driver Two" emailAddress="road.two@example.invalid"/>
+    <moqui.security.UserAccount userId="MAP_ROAD_THREE" username="map.road.three" userFullName="Test Driver Three" emailAddress="road.three@example.invalid"/>
+    <moqui.security.UserGroupMember userGroupId="MAPS_USERS" userId="MAP_ROAD_ONE" fromDate="2020-01-01 00:00:00"/>
+    <moqui.security.UserGroupMember userGroupId="MAPS_USERS" userId="MAP_ROAD_TWO" fromDate="2020-01-01 00:00:00"/>
+    <moqui.security.UserGroupMember userGroupId="MAPS_USERS" userId="MAP_ROAD_THREE" fromDate="2020-01-01 00:00:00"/>
+</entity-facade-xml>

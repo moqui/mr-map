@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Driving: road reports, anonymous speeds and road-agency incident feeds (MapRoad.js, plans/drive-ux.md steps 10-11).
+    Each answers {status, body} or {status, error: {code, message}}; the Map screen's transitions send it as JSON. -->
+<services xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-service-definition.xsd">
+    <service verb="get" noun="RoadInfo" allow-remote="false">
+        <description>Active reports (police, crash, hazard, closure, camera), published traffic speeds (3 samples or more
+            in 30 minutes) and the enabled feeds, in an area of at most 3 by 3 degrees: w, s, e, n in degrees.</description>
+        <in-parameters><parameter name="w"/><parameter name="s"/><parameter name="e"/><parameter name="n"/>
+            <parameter name="live"><description>1: also live speeds from the server's traffic provider for this area (the route
+                ahead), counted against the server's monthly limit and the user's hourly limit</description></parameter>
+            <parameter name="route"><description>The route ahead as "lat,lon;lat,lon;..." (at most 400 points): live speeds
+                only along it</description></parameter></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('roadInfo', context))</script></actions>
+    </service>
+    <service verb="create" noun="RoadReport" allow-remote="false">
+        <description>A report at a position by the signed-in user: type police, crash, hazard, closure or camera. A report
+            of the same type within 150 m is confirmed instead. One per type, 2 km and 10 minutes per person (429).</description>
+        <in-parameters><parameter name="type"/><parameter name="lat"/><parameter name="lon"/><parameter name="heading"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('createReport', context))</script></actions>
+    </service>
+    <service verb="vote" noun="RoadReport" allow-remote="false">
+        <description>"Still there" (operation confirm: the report lives on) or "Not there" (clear: two clear it), once per
+            person and report. A feed report keeps its feed's state.</description>
+        <in-parameters><parameter name="reportId"/><parameter name="operation"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('vote', context))</script></actions>
+    </service>
+    <service verb="add" noun="RoadSpeeds" allow-remote="false">
+        <description>Opt-in anonymous speeds, samples as JSON [{seg, kmh, lat, lon}] (at most 200): counted per Overture
+            segment and 5-minute bucket, with no user, device or trip.</description>
+        <in-parameters><parameter name="samples"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('addSpeeds', context))</script></actions>
+    </service>
+    <service verb="expire" noun="RoadData" authenticate="anonymous-all">
+        <description>Mark expired reports; delete old reports (7 days), speed buckets (2 hours) and votes (1 day).</description>
+        <out-parameters><parameter name="expired" type="Integer"/><parameter name="deleted" type="Integer"/>
+            <parameter name="speedsDeleted" type="Integer"/><parameter name="votesDeleted" type="Integer"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('expireRoadData', context))</script></actions>
+    </service>
+    <service verb="import" noun="IncidentFeeds" authenticate="anonymous-all">
+        <description>Read each enabled MapIncidentSource whose poll time is due (force: all), as its feedFormat says, and
+            keep its events as feed reports. A source that needs a key with none set, or that fails, is logged and
+            skipped; the others go on.</description>
+        <in-parameters><parameter name="force" type="Boolean" default="false"/></in-parameters>
+        <out-parameters><parameter name="results" type="List"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('importFeeds', context))</script></actions>
+    </service>
+</services>

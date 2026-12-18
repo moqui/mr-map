@@ -97,8 +97,9 @@ test("Directions come back without asking to save streets, and a stalled read en
         fake.PM.prototype.getZxy=()=>new Promise(()=>{});
         window.mapRouteLimit=300;
         from=-0.7;to(-0.7);
-        await waitFor(()=>get("h2")?.textContent==="Could not get directions");
-        assert.ok(get('[data-act="retry-walk"]'));
+        // Over 2 km the trip is a drive: the drive read stops at the limit with Retry too.
+        await waitFor(()=>/^Could not get (driving )?directions$/.test(get("h2")?.textContent||""));
+        assert.ok(get('[data-act="retry-walk"]') || get('[data-act="retry-drive"]'));
         assert.ok(get(".content").textContent.includes("too long"));
     }finally{
         vectorMaps.PMTiles=pm;vectorMaps.decode=decode;window.moquiDesktop=old;delete window.mapRouteLimit;

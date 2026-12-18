@@ -154,3 +154,44 @@
 #field .nav-banner div {flex:1;display:flex;flex-direction:column}
 #field .nav-banner b {font-size:22px}
 #field .nav-banner small {display:flex;align-items:center;gap:4px;background:#0c3a37;border-radius:10px;padding:4px 8px}
+
+/* Driving (plans/drive-ux.md): heading up, tilted, the turn banner, lanes, speed, the rail and the bottom bar */
+#field.driving canvas {top:-35%;height:135%}
+#field.driving.follow canvas {transform:perspective(1100px) rotateX(36deg) scale(1.3);transform-origin:50% 76%}
+#field.driving .top,#field.driving .rail,#field.driving .area-refresh,#field.driving nav,#field.driving .ruler,#field.driving .tile-state {display:none}
+#field .nav-banner.drive {background:#0b5d47;flex-wrap:wrap;padding:14px 16px}
+#field .nav-banner.drive .turn {font-size:52px}
+#field .nav-banner.drive b {font-size:28px;line-height:1.1}
+#field .nav-banner.drive span:not(.icon) {font-size:21px;font-weight:650;line-height:1.2}
+#field .nav-banner.drive small {position:absolute;left:0;top:100%;margin-top:6px;font-size:15px;font-weight:650;background:#0a4a39;color:white;padding:6px 10px;border-radius:12px}
+#field .nav-banner .lanes {display:flex;gap:4px;margin-top:6px}
+#field .nav-banner .lanes .icon {font-size:26px;opacity:.45;background:#ffffff1f;border-radius:6px;padding:2px}
+#field .nav-banner .lanes .icon.use {opacity:1;background:#ffffff40}
+#field .drive-rail {position:absolute;right:12px;top:calc(env(safe-area-inset-top) + 160px);display:grid;gap:10px;z-index:4}
+#field .drive-rail .report {background:white;box-shadow:var(--shade);min-height:52px;border-radius:26px;padding:0 16px;font-size:15px}
+#field .speedo {position:absolute;left:12px;bottom:calc(env(safe-area-inset-bottom) + 200px);z-index:4;display:flex;gap:8px;align-items:flex-end;pointer-events:none}
+#field .speedo .speed {width:62px;height:62px;border-radius:50%;background:white;box-shadow:var(--shade);display:flex;flex-direction:column;align-items:center;justify-content:center}
+#field .speedo .speed b {font-size:24px;line-height:1}
+#field .speedo .speed small {margin:0;font-size:11px}
+#field .speedo .speed.over {background:#c5221f;color:white}
+#field .speedo .speed.over small {color:white}
+#field .speedo .limit {width:46px;height:46px;border-radius:50%;background:white;border:5px solid #c5221f;display:flex;align-items:center;justify-content:center;font-size:18px}
+#field.driving .panel h2 {color:#0b7a3e;font-size:24px}
+#field.driving .panel .exit {background:#c5221f;color:white;padding:0 22px;min-height:48px}
+#field .drive-note {font-size:13px;color:#526569;margin:6px 0 0}
+#field .offer {display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:#e6f4ea;border-radius:13px;padding:10px;margin-top:8px;font-weight:650}
+#field .alts .alt {padding:8px 0}
+#field .alts .alt[aria-pressed="true"] {color:#0b4fb3}
+#field .avoid {display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+#field .avoid button {border:1px solid #cdd8d4;border-radius:18px;min-height:38px;font-size:13px}
+#field .avoid button[aria-pressed="true"] {background:#d6ece8;border-color:var(--ink)}
+#field .report-grid {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+#field .report-grid .big,#field .alert .big {min-height:84px;flex-direction:column;font-size:16px;background:#f1f4ef;border-radius:18px}
+#field .report-grid .big .icon {font-size:34px}
+#field .alert .big {min-height:56px;flex-direction:row;padding:0 18px;margin:4px}
+#field .chips.along {flex-wrap:wrap;overflow:visible}
+#field .place-facts p {margin:6px 0;font-size:14px}
+#field .speedo .limit.us {border-radius:6px;border:3px solid #111;width:50px;height:60px;flex-direction:column;line-height:1}
+#field .speedo .limit.us small {font-size:8px;margin:0 0 2px;color:#111;text-align:center;font-weight:700}
+#field .speedo .limit.us b {font-size:22px}
+#field.driving .notice {bottom:calc(100% + 110px)}

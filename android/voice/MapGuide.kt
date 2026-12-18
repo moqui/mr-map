@@ -31,9 +31,13 @@ import kotlin.math.*
 private const val GUIDE_ORIGIN = "http://moqui-shell.localhost"
 private const val GUIDE_CHANNEL = "walking-guidance"
 private const val GUIDE_NOTICE = 8244
+// Driving guidance shows the next turn and the arrival time on the lock screen, without a sound of its own.
+private const val DRIVE_CHANNEL = "driving-guidance"
 
 /** A route to follow, in degrees, with its spoken steps. */
-internal class GuideRoute(val lat: DoubleArray, val lon: DoubleArray, val steps: List<JSONObject>, val metres: Double, val mode: String = "walk") {
+internal class GuideRoute(val lat: DoubleArray, val lon: DoubleArray, val steps: List<JSONObject>, val metres: Double, val mode: String = "walk",
+        val seconds: Double = 0.0, val cues: List<JSONObject> = emptyList(), val reroute: Boolean = false, val parts: JSONArray = JSONArray()) {
+    @Volatile var alerts: List<JSONObject> = emptyList()
     // Local metres around the first point; good to well under 1 % over a day's walk.
     private val lat0 = lat[0]
     private val kx = 111320.0 * cos(lat0 * PI / 180)
@@ -66,7 +70,10 @@ internal class GuideRoute(val lat: DoubleArray, val lon: DoubleArray, val steps:
             }
             val steps = o.optJSONArray("steps") ?: JSONArray()
             val mode = o.optString("mode").takeIf { it == "drive" || it == "bike" } ?: "walk"
-            return GuideRoute(la, lo, (0 until min(steps.length(), 5000)).map { steps.getJSONObject(it) }, o.optDouble("metres", 0.0), mode)
+            val cues = o.optJSONArray("cues") ?: JSONArray()
+            return GuideRoute(la, lo, (0 until min(steps.length(), 5000)).map { steps.getJSONObject(it) }, o.optDouble("metres", 0.0), mode,
+                o.optDouble("seconds", 0.0), (0 until min(cues.length(), 5000)).map { cues.getJSONObject(it) }, o.optBoolean("reroute"),
+                o.optJSONArray("parts") ?: JSONArray())
         }
     }
 }
@@ -260,6 +267,10 @@ internal object GuideControl {
                     else { pending = route; if (service != null) service.guide(route) else launch(activity, "guide") }
                 }
                 "stop-guide" -> { pending = null; service?.stopGuide() }
+                // The page's own log lines (drive events, errors), for a test device.
+                "log" -> android.util.Log.i("MapPage", m.optString("text").take(3000))
+                "alerts" -> { val a = m.optJSONArray("alerts") ?: JSONArray()
+                    service?.route?.alerts = (0 until min(a.length(), 200)).map { a.getJSONObject(it) } }
                 "mute" -> { muted = m.optBoolean("value"); service?.voice?.muted = muted }
                 "record" -> if (service != null) service.record(true) else launch(activity, "record")
                 "pause" -> service?.record(false) ?: TrackStore.pause(activity)
@@ -293,6 +304,56 @@ internal object CueDistances {
     fun words(metres: Int) = if (metres >= 1000) "In ${metres / 1000} kilometer${if (metres >= 2000) "s" else ""}" else "In $metres meters"
     /** The bundled clip for a distance; 50 m is the original "ahead" cue. */
     fun clip(metres: Int) = if (metres == 50) "ahead" else "ahead$metres"
+}
+
+/**
+ * When to speak a driving cue, as android/offline/drive.js (after Organic Maps turns_notification_manager.cpp): the
+ * first cue about 24 s before the turn (60 m to 2 km), said with the distance rounded down to a spoken step; the second
+ * about 7 s before it (30 to 150 m); an exit's early cue 2 km before it. The page sends each cue's words: `act`
+ * ("turn right onto Main Street", with the lanes), `now` (with "then ..." for a close next turn) and `early`.
+ * Between fixes the position is the expected one from the speed, so a late fix never makes a cue late.
+ */
+internal class DriveCues(private val cues: List<JSONObject>) {
+    companion object {
+        const val FIRST = 24.0; const val FIRST_MIN = 60.0; const val FIRST_MAX = 2000.0
+        const val NOW = 6.0; const val NOW_MIN = 30.0; const val NOW_MAX = 150.0; const val THEN = 400.0; const val EARLY = 2000.0
+        const val LEAD = 1.2
+        private val SPOKEN = intArrayOf(50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000, 2500, 3000)
+        fun floorSpoken(m: Double) = SPOKEN.lastOrNull { it <= m } ?: 0
+        fun words(m: Int) = if (m >= 1000) { val km = m / 1000.0
+            (if (km % 1.0 == 0.0) km.toInt().toString() else String.format(Locale.US, "%.1f", km)) + if (km == 1.0) " kilometer" else " kilometers" } else "$m meters"
+    }
+    private val first = BooleanArray(cues.size); private val now = BooleanArray(cues.size); private val early = BooleanArray(cues.size)
+    var cursor = 0; private set
+    private var along = 0.0; private var speed = 0.0; private var at = 0L
+    fun update(a: Double, v: Double, time: Long): List<String> { along = a; speed = max(0.0, v); at = time; return due(a + max(3.0, speed) * LEAD, max(3.0, speed)) }
+    fun predict(time: Long) = along + speed * ((time - at) / 1000.0).coerceIn(0.0, 3.0)
+    fun tick(time: Long): List<String> = if (speed <= 0 || at == 0L) emptyList() else due(predict(time) + speed * LEAD, speed)
+    val next: JSONObject? get() = cues.getOrNull(cursor)
+    private fun due(ahead: Double, v: Double): List<String> {
+        val out = ArrayList<String>()
+        while (cursor < cues.size && cues[cursor].optDouble("offset") < ahead - v * LEAD - 20) {
+            android.util.Log.i("MapGuide", "Turn passed: ${cursor} at ${System.currentTimeMillis()} offset ${cues[cursor].optDouble("offset").roundToInt()}")
+            cursor++
+        }
+        val c = cues.getOrNull(cursor) ?: return out
+        val i = cursor; val offset = c.optDouble("offset"); val remaining = offset - ahead
+        val firstAt = (v * FIRST).coerceIn(FIRST_MIN, FIRST_MAX); val nowAt = (v * NOW).coerceIn(NOW_MIN, NOW_MAX)
+        if (c.optString("early").isNotEmpty() && !early[i] && remaining <= EARLY && remaining > firstAt + 300) {
+            early[i] = true
+            out.add("In ${words(floorSpoken(remaining + v * LEAD))}, ${c.optString("act")}.${c.optString("lanes")}")
+        }
+        val combined = i > 0 && now[i - 1] && offset - cues[i - 1].optDouble("offset") < THEN
+        if (!first[i] && !now[i] && !combined && remaining <= firstAt && remaining > nowAt + v * 4) {
+            first[i] = true
+            val d = floorSpoken(remaining + v * LEAD)
+            if (d >= 50) out.add("In ${words(d)}, ${c.optString("act")}.${c.optString("lanes")}")
+        }
+        // A turn within 50 m of the last one, said with it ("then"), is not said again.
+        if (!now[i] && combined && offset - cues[i - 1].optDouble("offset") < 50 && c.optString("act").startsWith("your destination").not()) now[i] = true
+        if (!now[i] && remaining <= nowAt && remaining > -10) { now[i] = true; out.add(c.optString("now")) }
+        return out
+    }
 }
 
 /**
@@ -395,16 +456,44 @@ class MapGuide : Service(), LocationListener {
     private val notifications get() = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     override fun onBind(intent: Intent?) = null
 
-    private fun notice(text: String): Notification {
+    private fun notice(text: String, title: String? = null): Notification {
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         val open = PendingIntent.getActivity(this, GUIDE_NOTICE, Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags)
         val stop = PendingIntent.getService(this, GUIDE_NOTICE, Intent(this, MapGuide::class.java).setAction("stop"), flags)
-        return Notification.Builder(this, GUIDE_CHANNEL)
-            .setContentTitle(if (route != null) "Walking guidance" else "Recording track")
-            .setContentText(text).setSmallIcon(android.R.drawable.ic_menu_mylocation)
+        val driving = route?.mode == "drive"
+        return Notification.Builder(this, if (driving) DRIVE_CHANNEL else GUIDE_CHANNEL)
+            .setContentTitle(title ?: if (route != null) (if (driving) "Driving guidance" else "Walking guidance") else "Recording track")
+            .setContentText(text).setSmallIcon(android.R.drawable.ic_menu_directions)
+            .setCategory(Notification.CATEGORY_NAVIGATION).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build()).build()
+            .addAction(Notification.Action.Builder(null, if (driving) "Exit" else "Stop", stop).build()).build()
+    }
+    private var drive: DriveCues? = null
+    private val ticker = Handler(Looper.getMainLooper())
+    // Between fixes, speak the cues due at the expected position.
+    private val tick = object : Runnable {
+        override fun run() {
+            val d = drive ?: return
+            for (text in d.tick(System.currentTimeMillis())) cue(text)
+            ticker.postDelayed(this, 250)
+        }
+    }
+    private fun cue(text: String) {
+        val by = voice?.say(text, listOf("ahead")) ?: "none"
+        android.util.Log.i("MapGuide", "Cue at ${System.currentTimeMillis()} ($by): $text")
+    }
+    /** The lock-screen line for driving: the next turn and its distance, then the arrival time and what is left. */
+    private fun driveNotice(r: GuideRoute, along: Double) {
+        val d = drive ?: return
+        val next = d.next
+        val left = max(0.0, r.metres - along)
+        val seconds = if (r.metres > 0) r.seconds * left / r.metres else 0.0
+        val arrive = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(System.currentTimeMillis() + (seconds * 1000).toLong()))
+        val title = if (next == null) "Arriving" else next.optString("title").ifEmpty { "Continue" } + " · " +
+            (next.optDouble("offset") - along).let { if (it >= 1000) String.format(Locale.US, "%.1f km", it / 1000) else "${max(0, (it / 10).roundToInt() * 10)} m" }
+        notifications.notify(GUIDE_NOTICE, notice("Arrive $arrive · ${max(1, (seconds / 60).roundToInt())} min · " +
+            String.format(Locale.US, "%.1f km", left / 1000), title))
     }
 
     @SuppressLint("MissingPermission", "WakelockTimeout")
@@ -412,6 +501,8 @@ class MapGuide : Service(), LocationListener {
         if (intent?.action == "stop") { route = null; record(false); idle(); return START_NOT_STICKY }
         instance = this
         notifications.createNotificationChannel(NotificationChannel(GUIDE_CHANNEL, "Walking guidance", NotificationManager.IMPORTANCE_LOW))
+        notifications.createNotificationChannel(NotificationChannel(DRIVE_CHANNEL, "Driving guidance", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            setSound(null, null); enableVibration(false); lockscreenVisibility = Notification.VISIBILITY_PUBLIC })
         val first = notice("Waiting for GPS…")
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(GUIDE_NOTICE, first, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
@@ -443,12 +534,25 @@ class MapGuide : Service(), LocationListener {
         return START_STICKY
     }
 
+    private var reroutedAt = 0L
     internal fun guide(next: GuideRoute) {
+        val replaced = route != null
         route = next; along = 0.0; misses = 0; off = false; cursor = 1; warned = -1; warnedAt = Int.MAX_VALUE
-        android.util.Log.i("MapGuide", "Guidance started, ${next.lat.size} points")
+        drive = if (next.mode == "drive") DriveCues(next.cues) else null
+        ticker.removeCallbacks(tick)
+        if (drive != null) ticker.postDelayed(tick, 250)
+        android.util.Log.i("MapGuide", "Guidance started, ${next.lat.size} points, ${next.mode}")
+        // The route and its cues in the log, in lines the log holds: for a simulated drive on a test device.
+        if (next.mode == "drive") {
+            val text = JSONObject().put("metres", next.metres).put("cues", JSONArray(next.cues.map { it.optDouble("offset") })).put("parts", next.parts)
+                .put("line", JSONArray((next.lat.indices).map { JSONArray().put(next.lat[it]).put(next.lon[it]) })).toString()
+            val id = System.currentTimeMillis(); val n = (text.length + 2999) / 3000
+            for (i in 0 until n) android.util.Log.i("MapGuideRoute", "$id ${i + 1}/$n " + text.substring(i * 3000, min(text.length, (i + 1) * 3000)))
+        }
+        if (next.reroute && replaced && System.currentTimeMillis() - reroutedAt > 10_000) { reroutedAt = System.currentTimeMillis(); cue("Rerouting.") }
         notifications.notify(GUIDE_NOTICE, notice("Guidance on"))
     }
-    fun stopGuide() { route = null; android.util.Log.i("MapGuide", "Guidance stopped"); idle() }
+    fun stopGuide() { route = null; drive = null; ticker.removeCallbacks(tick); android.util.Log.i("MapGuide", "Guidance stopped"); idle() }
     fun record(on: Boolean) {
         val state = TrackStore.state(this)
         val started = runCatching { JSONObject(state.readText()).optLong("startedAt") }.getOrDefault(0L)
@@ -502,7 +606,8 @@ class MapGuide : Service(), LocationListener {
             // The page draws the fixes the track keeps, and starts a new part where the track does.
             update.put("recorded", kept.isNotEmpty()).put("part", kept.any { it.second })
         }
-        if (r != null && fix.accuracy <= 30) {
+        if (r != null && r.mode == "drive" && fix.accuracy <= 30) driveFix(r, fix, previous, update)
+        else if (r != null && fix.accuracy <= 30) {
             val (gap, at) = r.progress(fix.latitude, fix.longitude, along, min(150.0, max(80.0, r.metres * .4))).let { it[0] to it[1] }
             val speak = !GuideControl.visible
             if (gap > max(25.0, fix.accuracy * 1.5)) {
@@ -547,6 +652,41 @@ class MapGuide : Service(), LocationListener {
         } else if (recording && previous == null) notifications.notify(GUIDE_NOTICE, notice("Recording"))
         GuideControl.send(update)
     }
+    private val alerted = HashSet<String>()
+    /**
+     * Driving: the service speaks with the map open too, so cues duck other audio and play over Bluetooth. Off the
+     * route it says "Rerouting" and the page sends the new route. Reports ahead are said once, about 30 s before.
+     */
+    private fun driveFix(r: GuideRoute, fix: Location, previous: Location?, update: JSONObject) {
+        val speed = if (fix.hasSpeed()) fix.speed.toDouble() else previous?.let {
+            fix.distanceTo(it) / max(0.5, (fix.time - it.time) / 1000.0) }?.toDouble() ?: 0.0
+        val window = max(200.0, speed * 12 + 60)
+        val (gap, at) = r.progress(fix.latitude, fix.longitude, along, window).let { it[0] to it[1] }
+        if (gap > max(30.0, fix.accuracy * 1.5)) {
+            misses++
+            if (misses >= 2 && !off) {
+                off = true
+                if (System.currentTimeMillis() - reroutedAt > 10_000) { reroutedAt = System.currentTimeMillis(); cue("Rerouting.") }
+            }
+        } else {
+            misses = 0; off = false
+            along = max(along, at)
+            val d = drive
+            if (d != null) for (text in d.update(along, speed, System.currentTimeMillis())) cue(text)
+            val v = max(3.0, speed)
+            for (a in r.alerts) {
+                val id = a.optString("id"); val remaining = a.optDouble("along", -1.0) - along
+                if (id.isEmpty() || id in alerted || remaining < 0 || remaining > (v * 35).coerceIn(200.0, 1500.0)) continue
+                alerted.add(id)
+                val dist = DriveCues.floorSpoken(remaining)
+                cue(a.optString("text").take(80) + if (dist >= 100) ", ${DriveCues.words(dist)}." else ".")
+            }
+            if (r.metres - along < 15) { android.util.Log.i("MapGuide", "Arrived at ${System.currentTimeMillis()}"); route = null; drive = null
+                ticker.removeCallbacks(tick); update.put("ended", true) }
+        }
+        update.put("gap", gap).put("along", along).put("off", off).put("speed", speed)
+        if (route != null) driveNotice(r, along)
+    }
     private fun street(name: String): String {
         val n = name.replace(Regex("[<>\\p{Cntrl}]"), " ").trim().take(80)
         return if (n.isEmpty() || n.matches(Regex("(?i)footway|path|pedestrian|residential|unclassified|tertiary|secondary|primary|trunk|cycleway|track|bridleway|service|living_street|unknown"))) ""
@@ -559,6 +699,7 @@ class MapGuide : Service(), LocationListener {
     override fun onProviderEnabled(provider: String) {}
     override fun onDestroy() {
         if (instance === this) instance = null
+        ticker.removeCallbacks(tick)
         runCatching { (getSystemService(LOCATION_SERVICE) as LocationManager).removeUpdates(this) }
         voice?.shutdown(); voice = null
         lock?.let { if (it.isHeld) it.release() }

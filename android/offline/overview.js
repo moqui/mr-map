@@ -100,5 +100,17 @@ window.locationOverview = (() => {
     function within([w,s,e,n]){
         return (atlas?.cities||[]).filter(([x,y])=>x>=w && x<=e && y>=s && y<=n);
     }
-    return {load,draw,cities,addressCity,businessCity,within};
+    // The country at a position: the country of the closest listed place within about 150 km, or null. Near a border
+    // this can be the neighbour; the caller treats null as unknown.
+    function country(lat,lon){
+        let best=null,gap=Infinity;
+        const k=Math.cos(lat*Math.PI/180);
+        for(const [x,y,,,code] of atlas?.cities||[]){
+            if(Math.abs(y-lat)>1.4)continue;
+            const d=(y-lat)**2+((x-lon)*k)**2;
+            if(d<gap){gap=d;best=code;}
+        }
+        return gap<1.8?best:null;
+    }
+    return {load,draw,cities,addressCity,businessCity,within,country};
 })();

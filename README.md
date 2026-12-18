@@ -49,7 +49,7 @@ Live updates require a network connection.
 Open **People → Circles** to create a circle, invite a person, accept or decline an invitation, and leave a circle.
 Joining a circle keeps your location private. A member who leaves no longer sees the circle's positions.
 Selecting a shared position keeps directions on the same map. Shared positions stay out of destination history.
-Emergency delivery and driving navigation are unverified.
+Emergency delivery is unverified. Driving was checked on an emulator only (see [drive UX](plans/drive-ux.md)).
 See the [coverage review](plans/gaps.md) and [HEMP scenarios](hemp/scenario/).
 
 On launch, Android requests a fresh location while the app is in use. Allow precise location for walking.
@@ -71,6 +71,17 @@ Directions read the street tiles along the trip, first from the device, then fro
 Driving follows the mapped road rules: road class speeds, speed limits, one-way streets and turn restrictions. Cars never use footways or paths.
 Tap **Start**. The top banner shows the next turn, its street and the turn after it. The bottom bar shows the time left, the distance, the arrival time, **Exit** and **Mute**.
 When the pin is off the mapped ways, the route ends with a straight line to the pin. The sheet says that this part has no mapped path.
+
+## Drive
+
+Tap **Gas**, **Food**, **Coffee**, **Grocery**, **Parking** or **EV charging**, or type a name. Places near you come first, by drive time.
+Choose a place. The card shows its category, the drive time and **Directions** and **Start**. Hours are not in the map data.
+Over 2 km, or at car speed, **Directions** opens **Drive**: up to three routes with their times, "via" the main road, and **Avoid highways**, **Avoid tolls** and **Avoid unpaved**. Tap a route on the map to choose it.
+Tap **Start**. The map turns heading up, tilts and zooms by speed. The banner shows the turn, its distance, the street, the lanes where the map has them, and the turn after it. The speed shows red over the posted limit.
+Voice cues come by time: about 24 s and 7 s before each turn, both turns together when two come close, and an extra cue about 2 km before a highway exit. They play with the screen locked, lower music and use Bluetooth. A notification shows the next turn and the arrival time.
+A missed turn gives a new route in your direction of travel. **Along route** finds gas, food, coffee and rest stops with the time they add; **Add stop** keeps guidance on. On arrival the app says on which side the destination is and offers parking nearby.
+Signed in to a server with the component, the route shows traffic, the arrival time uses it, and a faster route is offered. **Report** adds police, a crash, a hazard, a closure or a speed camera with one tap. Reports and road-agency events show on the map and are said ahead. Camera and police warnings are off in the countries that ban them.
+**Map settings → Share anonymous speeds** (off by default) sends the speed on each whole road segment, never the first or last of a trip, with no account. See [drive UX](plans/drive-ux.md) for the sources and the acceptance.
 
 ## Walk offline
 
