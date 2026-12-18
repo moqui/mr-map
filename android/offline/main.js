@@ -934,7 +934,7 @@
                 '<small>'+escape(p.kind)+'</small></span><strong>'+metres(p.gap)+'</strong></button>').join("");
             const searching=status==="Searching…";
             panel(title,(useGPS?"My location":"Visible map")+" · "+(rows||searching?status||"Straight line":"Nothing found"+(status?" · "+status:"")),"",
-                button("near-gps","my_location","Near me")+
+                button("near-gps","my_location","Near me")+button("all-maps","search","Search all maps")+
                 (rows||'<p>'+(status==="Searching…"?status:"No matches in this view. Move or zoom the map.")+'</p>'),true);
             render();
         }
@@ -1062,13 +1062,13 @@
         return localMap.retailMatches(retail,text,degrees(origin),bounds)
             .map(hit=>({...hit,point:project(hit.lat,hit.lon)}));
     }
-    async function businessResults(text,target){
+    async function businessResults(text,target,wide){
         const current=()=>target.isConnected && $("input").value.trim()===text.trim();
         await locationOverview.load();
         if(!current())return;
         const fold=localMap.fold,city=locationOverview.businessCity(text,...degrees(center));
         const existing=results.length || others.length;
-        if(results.length && !city)return false;
+        if(results.length && !city && !wide)return false;
         const query=city?.query||fold(text),match=localMap.placeMatcher(query);
         const origin=city?project(city.lat,city.lon):center.slice();
         const hits=[],group=localMap.category(query);
@@ -1079,6 +1079,7 @@
             if(city && ((town && fold(town)!==city.city)||(state && city.region && fold(state)!==city.region && fold(state)!==localMap.states[city.region])))return;
             const gap=distance(origin,point);
             if(!city && gap>30000)return;
+            if(results.some(h=>fold(h.name)===key && distance(h.point,point)<25))return;
             if(hits.some(h=>h.key===key && distance(h.point,point)<25))return;
             const detail=town && fold(address).includes(fold(town)+" "+fold(state))?address:[address,town,state].filter(Boolean).join(", ")||kind;
             hits.push({name,kind:detail,point,key,gap,rank:rank===0 || key.startsWith(query+" ")?rank:rank+1});
@@ -1093,8 +1094,8 @@
             accept(name,kind,project(lat,lon),town,state,address);
         }
         let status="";
-        if((city || others.length) && !hits.length && stream){
-            const [x,y]=origin,box=city?[x-5000,y-5000,x+5000,y+5000]:viewBox();
+        if(stream && (wide || ((city || others.length) && !hits.length))){
+            const [x,y]=origin,box=city || wide?[x-5000,y-5000,x+5000,y+5000]:viewBox();
             $(".content small").textContent="Checking places…";
             status=await stream.search(geographic(box),"places",project,box,streaming,current,rows=>{
                 for(const [name,kind,x,y,,town,state,address] of rows)
@@ -1156,13 +1157,13 @@
             outcome==="error"?"Nothing found. Some maps could not be searched.":
             "Nothing found. Check the spelling, or download this area in Maps.";
     }
-    function search(text,submitted=true,spoken=false){
+    function search(text,submitted=true,spoken=false,all=false){
         clearTimeout(searchTimer);locationRequest++;$(".notice").textContent="";
         tab="explore"; if($("input").value!==text)$("input").value=text;
         const q=window.localMap.fold(text);
         const position=window.localMap.coordinates(text);
         if(position)return showCoordinates(position,submitted);
-        if(window.localMap.category(text) || (submitted && q.endsWith(" near me"))){
+        if(!all && (window.localMap.category(text) || (submitted && q.endsWith(" near me")))){
             const useGPS=q.endsWith(" near me") || (gps && distance(gps,center)<10 && Date.now()-fixTime<=60000);
             return nearbyPlaces(text,useGPS&&gps?gps:center,useGPS);
         }
@@ -1193,7 +1194,7 @@
                         for(const hit of stores.slice(0,12)){
                             $("#business").append(sectionRow(hit.name,metres(hit.gap)+" · "+hit.kind,()=>select(hit)));
                         }
-                        return;
+                        if(!submitted)return;
                     }
                 }catch(_){ /* Continue with installed places. */ }
                 try{
@@ -1265,17 +1266,24 @@
                         row.onclick=()=>openSection({name:city.name,bounds:[city.lon-.04,city.lat-.035,city.lon+.04,city.lat+.035]},false);
                         target.append(row);
                     }
-                    if(target.childElementCount){$(".content small").textContent="Places";return;}
+                    if(target.childElementCount){$(".content small").textContent="Places";if(!submitted)return;}
                 }catch(_){incomplete=true;}
             }
-            if(target.isConnected && stream && q.length>=3 && !/^\d/.test(q) && !areas.length && ((!results.length && !target.childElementCount) || others.length || (q.includes(" ") && results.length))){
-                try{if(await businessResults(text,target))return;}catch(_){incomplete=true;}
+            // A submitted name searches nearby place tiles even when a different map already matched.
+            // The explicit area filter still uses the visible box.
+            const wide=submitted && !/^\d/.test(q) && q.length>=3 && (!areas.length || all);
+            if(target.isConnected && stream && q.length>=3 && !/^\d/.test(q) && (wide || (!areas.length && ((!results.length && !target.childElementCount) || others.length || (q.includes(" ") && results.length))))){
+                try{if(await businessResults(text,target,wide))return;}catch(_){incomplete=true;}
             }
             if(target.isConnected && (submitted || q.length>=3 && !/\d/.test(q)) && !target.childElementCount && !areas.length && !others.length && !results.length && stream){
                 if(/\d/.test(text))return searchAddress(text,target).catch(()=>{if(target.isConnected)toast("Address tiles unavailable.");});
+                if(wide){
+                    $(".content small").textContent=$("#business").childElementCount?"Places":"Nothing found nearby or in saved maps.";
+                    return;
+                }
                 if(q.length>=3)return nearbyPlaces(text);
             }
-            if(target.isConnected && !results.length)$(".content small").textContent=areas.length||others.length||target.childElementCount?"Available offline":
+            if(target.isConnected && !results.length)$(".content small").textContent=areas.length||others.length||target.childElementCount||$("#business").childElementCount?"Available offline":
                 incomplete?"Nothing found. Some maps could not be searched.":"Nothing found in offline maps. Check coverage in Maps.";
         }),160);
     }
@@ -1490,6 +1498,11 @@
         if(key.startsWith("person-"))return people?.handle(key.slice(7));
         if(key==="close" && field.classList.contains("people-open"))return explore();
         if(outside && key==="saved")leaveOverview();
+        if(key==="all-maps"){
+            const query=(near?.text||$("input").value).replace(/ near me$/i,"");
+            near=null;$("input").blur();
+            return search(query,true,false,true);
+        }
         if(key==="near-name" || key==="near-center"){
             $("input").blur();
             return nearbyPlaces(near?.text||$("input").value);

@@ -97,3 +97,24 @@ test("A map read that never answers stops with a reason",async()=>{
         assert.ok(status().includes("Nothing found"),status());
     }finally{regionFiles.list=list;delete window.mapSearchLimit;}
 });
+test("A submitted school name searches outside the visible map",async()=>{
+    await ready();
+    const name="Synthetic Heights Middle School";
+    let span=0;
+    window.searchFixture=async(bounds,theme,project,box,online,current,accept)=>{
+        if(theme!=="places" || !current())return "";
+        span=box[2]-box[0];
+        if(span>=10000)accept([[name,"school",box[0]+1000,(box[1]+box[3])/2]]);
+        return "";
+    };
+    try{
+        submit(name);
+        await waitFor(()=>get("#business .item")?.textContent.includes(name));
+        assert.ok(span>=10000);
+        assert.equal(get("#business").childElementCount,1);
+        submit("coffee");
+        get('[data-act="all-maps"]').click();
+        assert.equal(get("h2").textContent,"Search results");
+        assert.equal(get("input").value,"coffee");
+    }finally{delete window.searchFixture;}
+});

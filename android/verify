@@ -14,6 +14,7 @@ parser.add_argument("--certificate", required=True, help="SHA-256 of the trusted
 baseline = parser.add_mutually_exclusive_group(required=True)
 baseline.add_argument("--first-release", action="store_true")
 baseline.add_argument("--previous", type=Path)
+parser.add_argument("--report-destination", type=Path, help="Expected report destination file for a configured build")
 args = parser.parse_args()
 pin = args.certificate.replace(":", "").lower()
 if not re.fullmatch("[0-9a-f]{64}", pin):
@@ -55,6 +56,18 @@ def inspect(path):
 code, version = inspect(args.candidate)
 voice = Path(__file__).resolve().parent / "voice"
 with zipfile.ZipFile(args.candidate) as archive:
+    endpoint = "assets/report-endpoint.txt"
+    if args.report_destination:
+        if archive.read(endpoint) != args.report_destination.read_bytes():
+            parser.error("Wrong report destination")
+    elif endpoint in archive.namelist():
+        parser.error("Unexpected report destination")
+    dex = b"".join(archive.read(n) for n in archive.namelist() if re.fullmatch(r"classes[0-9]*[.]dex", n))
+    for marker in (b"/-/do/submitReport", b"X-App-Report", b"Report submitted", b"report-endpoint.txt"):
+        if marker not in dex:
+            parser.error("Missing direct report support")
+    if b"Copy report" in dex or b"Copy and open" in dex:
+        parser.error("Obsolete clipboard report action")
     for name in ("engine","regions","stream","reader","download","tiles","dem","transfer"):
         source = (voice if name=="transfer" else voice.parent/"offline") / (name+".js")
         if archive.read("assets/transfer/" + name + ".js") != source.read_bytes():

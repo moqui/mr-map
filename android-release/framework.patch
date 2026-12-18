@@ -878,10 +878,10 @@ index b7a41ab3d..eed728cb3 100644
 +.m-shell-starting { margin: 0; height: 100dvh; }
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
 new file mode 100644
-index 000000000..93e8bac2d
+index 000000000..89857c6ff
 --- /dev/null
 +++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
-@@ -0,0 +1,382 @@
+@@ -0,0 +1,392 @@
 +// This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License.
 +package org.moqui.mobile;
 +
@@ -962,6 +962,16 @@ index 000000000..93e8bac2d
 +            popup.show();
 +        });
 +        return trigger;
++    }
++
++    // Retain the configured destination across updates that omit the optional asset.
++    // Only the link is stored. The report itself lives in the dialog.
++    public static void provision(Context context) {
++        Context app = context.getApplicationContext();
++        IO.execute(() -> {
++            String preset = bundled(app);
++            if (preset != null) app.getSharedPreferences("report-form",0).edit().putString("link",preset).apply();
++        });
 +    }
 +
 +    public static void show(Activity host) {
@@ -1265,13 +1275,14 @@ index 000000000..93e8bac2d
 +    }
 +}
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
-index ec01f2a7f..e47ada666 100644
+index ec01f2a7f..566ebe8bb 100644
 --- a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
 +++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
-@@ -325,6 +325,18 @@ class MainActivity : TauriActivity() {
+@@ -325,6 +325,19 @@ class MainActivity : TauriActivity() {
        }
      }
      onBackPressedDispatcher.addCallback(this, callback)
++    IssueReport.provision(this)
 +    // Only the top-level client may open the native editor. It cannot set, send or read report data.
 +    if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.WEB_MESSAGE_LISTENER)) {
 +      val origins = setOf("http://moqui-app.localhost", "http://moqui-shell.localhost")
