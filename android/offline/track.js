@@ -150,6 +150,11 @@ window.trackRecorder = (() => {
             return file.name;
         },
         onUpdate(f) { listeners.add(f); return () => listeners.delete(f); },
+        // The positions of this phone's shares that wait for a network, by share id (LocationQueue.kt): {} elsewhere.
+        shareWaiting(account) {
+            if (!port) return Promise.resolve({});
+            return ask({type: "share-waiting", account: String(account || "")}, "share-waiting").then(m => m.counts || {}, () => ({}));
+        },
         guide(route) { port?.postMessage(JSON.stringify({type: "guide", route})); },
         stopGuide() { port?.postMessage(JSON.stringify({type: "stop-guide"})); },
         mute(value) { port?.postMessage(JSON.stringify({type: "mute", value: !!value})); },

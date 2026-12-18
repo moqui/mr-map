@@ -91,6 +91,39 @@
         ]]></script></actions>
         <default-response type="none"/>
     </transition>
+    <!-- People › a shared position (android/offline/people.js): the path its owner shared with the caller, the newest
+        1,000 positions of the share's kept trail in time order, as get#Share gives it to its audience (from when the share
+        first reached the caller on). {latest, trail, trailCount} or {error: {code, message}}. -->
+    <transition name="shareTrail" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const answer = (() => {
+                if (!ec.user.userId) return {status: 401, body: {error: {code: 'notSignedIn', message: ec.l10n.localize('Sign in to see shared locations.')}}}
+                const shareId = String(ec.web.parameters.shareId || '')
+                // in a transaction of its own: a share the caller may not read is refused there, never this request's
+                const read = (index) => ec.service.sync().name('org.moqui.maps.LocationServices.get#Share').requireNewTransaction(true)
+                    .parameters({shareId, trailPageIndex: index, trailPageSize: 1000}).call() || {}
+                let out = read(0)
+                if (!ec.message.hasError() && Number(out.trailPageMaxIndex) > 0) {
+                    // the newest page, and the one before it when the newest is short
+                    const last = Number(out.trailPageMaxIndex)
+                    const newest = read(last)
+                    const before = last > 0 ? read(last - 1) : {trailList: []}
+                    out = Object.assign({}, newest, {trailList: Array.from(before.trailList || []).concat(Array.from(newest.trailList || [])).slice(-1000)})
+                }
+                if (ec.message.hasError()) {
+                    ec.message.clearErrors()
+                    return {status: 404, body: {error: {code: 'notFound', message: ec.l10n.localize('That position is no longer available.')}}}
+                }
+                const position = (p) => p && ({latitude: p.latitude, longitude: p.longitude, accuracy: p.accuracy,
+                    observedDate: p.observedDate, batteryLevel: p.batteryLevel == null ? null : p.batteryLevel})
+                return {status: 200, body: {latest: position(out.latest), trail: Array.from(out.trailList || []).map(position),
+                    trailCount: Number(out.trailCount) || 0}}
+            })()
+            ec.web.response.setStatus(answer.status)
+            ec.web.sendJsonResponse(answer.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
     <!-- Driving (android/offline/main.js, MapRoadServices.xml): road info for an area, a report or a vote on one, and
         opt-in anonymous speeds. Each answers JSON with its status, or {error: {code, message}}. -->
     <transition name="roadInfo" method="get" read-only="true">

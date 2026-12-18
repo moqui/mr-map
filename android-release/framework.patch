@@ -538,6 +538,325 @@ index f6690cbf0..d84ae72d1 100644
 +    );
 +    let _ = std::fs::remove_dir_all(&dir);
 +}
+diff --git a/crates/moqui-client/src/location.rs b/crates/moqui-client/src/location.rs
+index 0227187f0..5a545aa79 100644
+--- a/crates/moqui-client/src/location.rs
++++ b/crates/moqui-client/src/location.rs
+@@ -60,11 +60,13 @@ pub struct Fix {
+     pub speed: Option<f64>,
+     /// When the device took it, epoch milliseconds.
+     pub observed_ms: i64,
++    /// The device's battery when it took the fix, a whole percent from 0 to 100.
++    pub battery: Option<i64>,
+ }
+ 
+ impl Fix {
+-    /// A fix from the native code's JSON (`latitude`, `longitude`, `accuracy`, `heading`, `speed`, `time`): none when
+-    /// the position is missing, not finite or out of range (the server checks the ranges again).
++    /// A fix from the native code's JSON (`latitude`, `longitude`, `accuracy`, `heading`, `speed`, `time`, `battery`):
++    /// none when the position is missing, not finite or out of range (the server checks the ranges again).
+     pub fn from_json(json: &Value) -> Option<Self> {
+         let number = |name: &str| json.get(name).and_then(Value::as_f64).filter(|value| value.is_finite());
+         let latitude = number("latitude").filter(|value| (-90.0..=90.0).contains(value))?;
+@@ -77,8 +79,31 @@ impl Fix {
+             heading: number("heading").filter(|value| (0.0..=360.0).contains(value)),
+             speed: number("speed").filter(|value| *value >= 0.0),
+             observed_ms,
++            battery: json
++                .get("battery")
++                .and_then(Value::as_i64)
++                .filter(|value| (0..=100).contains(value)),
+         })
+     }
++
++    /// The fix as one entry of a batch ([`REPORT_BATCH_PATH`]): always with the device's time, which a fix kept with no
++    /// network needs.
++    fn to_batch_json(&self) -> Value {
++        let mut entry = serde_json::json!({
++            "latitude": self.latitude,
++            "longitude": self.longitude,
++            "observedDate": self.observed_ms,
++        });
++        for (name, value) in [("accuracy", self.accuracy), ("heading", self.heading), ("speed", self.speed)] {
++            if let Some(value) = value {
++                entry[name] = serde_json::json!(value);
++            }
++        }
++        if let Some(battery) = self.battery {
++            entry["batteryLevel"] = serde_json::json!(battery);
++        }
++        entry
++    }
+ }
+ 
+ /// Why a share is no longer sent from here.
+@@ -173,6 +198,42 @@ pub struct Reporter {
+     /// The share's end as the server last answered it (`thruDate` of a taken report, epoch milliseconds): an ongoing
+     /// share's end moves forward on a report (`location@allow-ongoing`), so the newest one the server gave is kept.
+     thru_ms: Option<i64>,
++    /// The newest time of the batch under way ([`Reporter::batch`]): a batch the server refuses as a whole (400) is
++    /// let go up to it, so one bad batch never holds up the rest.
++    batch_through: Option<i64>,
++}
++
++/// The app's transition that takes the positions a device kept with no network, in one batch (`report#Positions`).
++pub const REPORT_BATCH_PATH: &str = "/qapps/reportClientLocations";
++/// The most positions a batch holds (`report#Positions` takes at most 500).
++pub const BATCH_MAX: usize = 500;
++
++/// What a batch came to ([`Reporter::answered_batch`]).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum BatchOutcome {
++    /// The server took the batch: the device lets go of every position up to `through_ms`; `taken` of them were new.
++    Taken { through_ms: i64, taken: i64 },
++    /// Not now: send the same positions again after this many milliseconds.
++    Waiting(i64),
++    /// The server has no batch transition (an older server): the positions go one at a time ([`Reporter::report`]).
++    Unsupported,
++    /// The share is no longer sent from here.
++    Stopped(Stopped),
++}
++
++impl BatchOutcome {
++    /// The outcome as the native code reads it: `{"state": "sent" | "waiting" | "unsupported" | "stopped", "through",
++    /// "taken", "waitMs", "reason"}`.
++    pub fn to_json(self) -> Value {
++        match self {
++            Self::Taken { through_ms, taken } => {
++                serde_json::json!({ "state": "sent", "through": through_ms, "taken": taken })
++            }
++            Self::Waiting(ms) => serde_json::json!({ "state": "waiting", "waitMs": ms.max(0) }),
++            Self::Unsupported => serde_json::json!({ "state": "unsupported" }),
++            Self::Stopped(why) => serde_json::json!({ "state": "stopped", "reason": why.as_str() }),
++        }
++    }
+ }
+ 
+ impl Reporter {
+@@ -191,7 +252,129 @@ impl Reporter {
+             stopped: None,
+             renewal_retried: false,
+             thru_ms: None,
++            batch_through: None,
++        }
++    }
++
++    /// The form of a batch of `fixes` (the oldest first, at most [`BATCH_MAX`]) to post to [`REPORT_BATCH_PATH`] now,
++    /// marking a report under way; or why not now: the share stopped, a report under way, the interval not over (each a
++    /// [`BatchOutcome`]). Hand the answer to [`Self::answered_batch`].
++    ///
++    /// # Errors
++    ///
++    /// The outcome to give the native code when the batch may not go now.
++    pub fn batch(&mut self, fixes: &[Fix], now_ms: i64) -> Result<Vec<(String, String)>, BatchOutcome> {
++        if let Some(why) = self.stopped {
++            return Err(BatchOutcome::Stopped(why));
++        }
++        if self.in_flight {
++            return Err(BatchOutcome::Waiting(self.interval_ms));
++        }
++        if now_ms < self.next_at_ms {
++            return Err(BatchOutcome::Waiting(self.next_at_ms - now_ms));
++        }
++        let fixes = &fixes[..fixes.len().min(BATCH_MAX)];
++        let Some(through) = fixes.iter().map(|fix| fix.observed_ms).max() else {
++            return Err(BatchOutcome::Waiting(self.interval_ms));
++        };
++        let positions: Vec<Value> = fixes.iter().map(Fix::to_batch_json).collect();
++        let mut form = vec![
++            ("shareId".to_string(), self.share_id.clone()),
++            ("positions".to_string(), Value::Array(positions).to_string()),
++        ];
++        if let Some(version) = self.audience_version {
++            form.push(("audienceVersion".to_string(), version.to_string()));
++        }
++        self.in_flight = true;
++        self.batch_through = Some(through);
++        Ok(form)
++    }
++
++    /// The server's answer to the batch [`Self::batch`] made, at `now_ms`; `key_changed` as for
++    /// [`Self::answered_after`]. An answer that says nothing of the batch at a 404 or 405 is a server with no batch
++    /// transition ([`BatchOutcome::Unsupported`]); a batch the server refuses as a whole (400) is let go, as a single
++    /// report's refusal is.
++    pub fn answered_batch(&mut self, answer: Result<(u16, Value), String>, now_ms: i64, key_changed: bool) -> BatchOutcome {
++        self.in_flight = false;
++        let through = self.batch_through.take();
++        if let Some(why) = self.stopped {
++            return BatchOutcome::Stopped(why);
+         }
++        let retry = self.interval_ms.max(RETRY_MIN_MS);
++        let (http, json) = match answer {
++            Ok(answer) => answer,
++            Err(_) => return self.wait_batch(now_ms, retry),
++        };
++        if http == 401 || http == 403 {
++            return self.stop_batch(Stopped::SignedOut);
++        }
++        if http >= 500 {
++            return self.wait_batch(now_ms, retry);
++        }
++        let Some(status) = json.get("statusCode").and_then(Value::as_i64) else {
++            return match http {
++                404 | 405 => BatchOutcome::Unsupported,
++                408 | 429 => {
++                    let default = if http == 429 { BUSY_WAIT_MS } else { retry };
++                    let wait = json
++                        .get(RETRY_AFTER)
++                        .and_then(Value::as_i64)
++                        .map_or(default, |seconds| seconds.clamp(1, 3600) * 1000);
++                    self.wait_batch(now_ms, wait)
++                }
++                _ => self.stop_batch(Stopped::SignedOut),
++            };
++        };
++        let reason = json.get("reasonCode").and_then(Value::as_str).unwrap_or("");
++        match (status, reason) {
++            (200, _) => {
++                if let Some(thru) = json.get("thruDate").and_then(Value::as_i64).filter(|thru| *thru > 0) {
++                    self.thru_ms = Some(self.thru_ms.map_or(thru, |known| known.max(thru)));
++                }
++                let through_ms = json
++                    .get("throughDate")
++                    .and_then(Value::as_i64)
++                    .or(through)
++                    .unwrap_or(0);
++                self.last_ms = Some(self.last_ms.map_or(through_ms, |last| last.max(through_ms)));
++                self.next_at_ms = now_ms + self.interval_ms;
++                BatchOutcome::Taken {
++                    through_ms,
++                    taken: json.get("taken").and_then(Value::as_i64).unwrap_or(0),
++                }
++            }
++            (429, _) => {
++                let seconds = json
++                    .get("retryAfterSeconds")
++                    .and_then(Value::as_i64)
++                    .unwrap_or(1)
++                    .clamp(1, 3600);
++                self.wait_batch(now_ms, seconds * 1000)
++            }
++            (410, _) => self.stop_batch(Stopped::Ended),
++            (404, _) => self.stop_batch(Stopped::NotFound),
++            (409, "OTHER_DEVICE") if key_changed && !self.renewal_retried => {
++                self.renewal_retried = true;
++                self.wait_batch(now_ms, 0)
++            }
++            (409, "OTHER_DEVICE") => self.stop_batch(Stopped::OtherDevice),
++            (409, "AUDIENCE_CHANGED") => self.stop_batch(Stopped::AudienceChanged),
++            (400, _) => {
++                self.next_at_ms = now_ms + self.interval_ms;
++                BatchOutcome::Taken { through_ms: through.unwrap_or(0), taken: 0 }
++            }
++            _ => self.wait_batch(now_ms, retry),
++        }
++    }
++
++    fn wait_batch(&mut self, now_ms: i64, wait_ms: i64) -> BatchOutcome {
++        self.next_at_ms = now_ms + wait_ms;
++        BatchOutcome::Waiting(wait_ms)
++    }
++
++    fn stop_batch(&mut self, why: Stopped) -> BatchOutcome {
++        self.stop(why);
++        BatchOutcome::Stopped(why)
+     }
+ 
+     /// The share's id.
+@@ -268,6 +451,9 @@ impl Reporter {
+                 form.push((name.to_string(), value.to_string()));
+             }
+         }
++        if let Some(battery) = fix.battery {
++            form.push(("batteryLevel".to_string(), battery.to_string()));
++        }
+         if let Some(version) = self.audience_version {
+             form.push(("audienceVersion".to_string(), version.to_string()));
+         }
+diff --git a/crates/moqui-client/src/location_tests.rs b/crates/moqui-client/src/location_tests.rs
+index 4127341df..7e69d5b87 100644
+--- a/crates/moqui-client/src/location_tests.rs
++++ b/crates/moqui-client/src/location_tests.rs
+@@ -32,6 +32,7 @@ fn fix(latitude: f64, observed_ms: i64) -> Fix {
+         heading: None,
+         speed: Some(1.5),
+         observed_ms,
++        battery: None,
+     }
+ }
+ 
+@@ -478,3 +479,71 @@ fn a_taken_report_gives_the_shares_end_and_the_newest_is_kept() {
+     );
+     assert_eq!(reporter.thru_ms(), Some(130_000_000));
+ }
++
++/// A batch of the fixes kept with no network: one form with every position in order and the device's time, the
++/// battery with each; taken up to the server's throughDate, then the interval; the same rules as a report for the
++/// share's stops; a server with no batch transition says so; and a batch refused as a whole is let go.
++#[test]
++fn a_batch_sends_the_kept_fixes_in_order_and_is_let_go_up_to_the_servers_through() {
++    let mut reporter = Reporter::new("100", INTERVAL);
++    reporter.set_audience_version(3);
++    let mut first = fix(40.1, 1_000);
++    first.battery = Some(80);
++    let fixes = [first, fix(40.2, 2_000), fix(40.3, 3_000)];
++    let form = reporter.batch(&fixes, 10_000).expect("a batch goes now");
++    let field = |name: &str| form.iter().find(|(field, _)| field == name).map(|(_, value)| value.clone());
++    assert_eq!(field("shareId").as_deref(), Some("100"));
++    assert_eq!(field("audienceVersion").as_deref(), Some("3"));
++    let positions: Value = serde_json::from_str(&field("positions").expect("positions")).expect("JSON");
++    let times: Vec<i64> = positions.as_array().expect("a list").iter().map(|p| p["observedDate"].as_i64().unwrap()).collect();
++    assert_eq!(times, vec![1_000, 2_000, 3_000]);
++    assert_eq!(positions[0]["batteryLevel"], json!(80));
++    assert!(positions[1].get("batteryLevel").is_none());
++    // a report under way: no second batch
++    assert_eq!(reporter.batch(&fixes, 10_000), Err(BatchOutcome::Waiting(INTERVAL)));
++    let taken = json!({ "statusCode": 200, "taken": 3, "throughDate": 3_000, "thruDate": 86_400_000 });
++    assert_eq!(
++        reporter.answered_batch(Ok((200, taken)), 10_000, false),
++        BatchOutcome::Taken { through_ms: 3_000, taken: 3 }
++    );
++    assert_eq!(reporter.thru_ms(), Some(86_400_000));
++    // the interval before the next
++    assert_eq!(reporter.batch(&fixes, 12_000), Err(BatchOutcome::Waiting(3_000)));
++    // no answer: the same positions again after the retry wait
++    reporter.batch(&fixes, 15_000).expect("a batch goes again");
++    assert_eq!(reporter.answered_batch(Err("offline".into()), 15_000, false), BatchOutcome::Waiting(INTERVAL));
++    // a 429 waits its retryAfterSeconds
++    reporter.batch(&fixes, 20_000).expect("a batch goes again");
++    let limited = json!({ "statusCode": 429, "reasonCode": "RATE_LIMITED", "retryAfterSeconds": 2 });
++    assert_eq!(reporter.answered_batch(Ok((200, limited)), 20_000, false), BatchOutcome::Waiting(2_000));
++    // refused as a whole: let go up to its newest time
++    reporter.batch(&fixes, 30_000).expect("a batch goes again");
++    let refused = json!({ "statusCode": 400, "reasonCode": "BAD_BATCH" });
++    assert_eq!(
++        reporter.answered_batch(Ok((200, refused)), 30_000, false),
++        BatchOutcome::Taken { through_ms: 3_000, taken: 0 }
++    );
++    // an older server: no batch transition
++    reporter.batch(&fixes, 40_000).expect("a batch goes again");
++    assert_eq!(reporter.answered_batch(Ok((404, Value::Null)), 40_000, false), BatchOutcome::Unsupported);
++    // the share ended: stopped, and no batch after
++    reporter.batch(&fixes, 50_000).expect("a batch goes again");
++    let ended = json!({ "statusCode": 410, "reasonCode": "SHARE_ENDED" });
++    assert_eq!(reporter.answered_batch(Ok((200, ended)), 50_000, false), BatchOutcome::Stopped(Stopped::Ended));
++    assert_eq!(reporter.batch(&fixes, 60_000), Err(BatchOutcome::Stopped(Stopped::Ended)));
++}
++
++/// A batch holds at most BATCH_MAX positions, and the battery is read from the native code's JSON only in range.
++#[test]
++fn a_batch_holds_at_most_its_maximum_and_the_battery_is_read_in_range() {
++    let mut reporter = Reporter::new("100", INTERVAL);
++    let many: Vec<Fix> = (0..(BATCH_MAX as i64 + 20)).map(|i| fix(40.0, 1_000 + i)).collect();
++    let form = reporter.batch(&many, 10_000).expect("a batch goes now");
++    let positions = form.iter().find(|(field, _)| field == "positions").map(|(_, value)| value.clone()).unwrap();
++    let positions: Value = serde_json::from_str(&positions).unwrap();
++    assert_eq!(positions.as_array().unwrap().len(), BATCH_MAX);
++    let read = |battery: Value| Fix::from_json(&json!({ "latitude": 1.0, "longitude": 2.0, "time": 5, "battery": battery })).unwrap().battery;
++    assert_eq!(read(json!(55)), Some(55));
++    assert_eq!(read(json!(101)), None);
++    assert_eq!(read(json!(-1)), None);
++}
 diff --git a/crates/moqui-desktop/shell/js/bundled-screens.js b/crates/moqui-desktop/shell/js/bundled-screens.js
 index 78481293a..e687d7fc5 100644
 --- a/crates/moqui-desktop/shell/js/bundled-screens.js
@@ -876,6 +1195,73 @@ index b7a41ab3d..eed728cb3 100644
 +.m-shell-sign-in .q-radio { min-height: 36px; }
 +.m-shell-sign-in .text-caption { line-height: 1.45; }
 +.m-shell-starting { margin: 0; height: 100dvh; }
+diff --git a/crates/moqui-mobile/gen/android/app/proguard-rules.pro b/crates/moqui-mobile/gen/android/app/proguard-rules.pro
+index 7be3d4284..71edd75c8 100644
+--- a/crates/moqui-mobile/gen/android/app/proguard-rules.pro
++++ b/crates/moqui-mobile/gen/android/app/proguard-rules.pro
+@@ -115,3 +115,10 @@
+     public <init>(android.content.Context, androidx.work.WorkerParameters);
+     public static void start(android.content.Context);
+ }
++
++# The native runtime looks up this method by name and descriptor at startup.
++# Keep it even when the generated Tauri rules are absent from the build stage.
++-keep class org.moqui.mobile.TauriActivity {
++    public app.tauri.plugin.PluginManager getPluginManager();
++}
++-keepnames class app.tauri.plugin.PluginManager
+diff --git a/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml b/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
+index d099592ee..effd092be 100644
+--- a/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
++++ b/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
+@@ -9,6 +9,9 @@
+     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
++    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
++    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+     <!-- A call keeps its microphone and camera when the app is left (CallService, plans/archive/Comms-Messaging.md §8.2). -->
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+@@ -50,7 +53,9 @@
+          use by the WebView's geolocation prompt (RustWebChromeClient), and a live location share (plans/archive/Location-Sharing.md
+          §3.4), asked with the app's reason before the first share. Read in the background only by LocationShareService, a
+          foreground service of type location started from the app in front by the person's Share, with its notification
+-         and Stop for as long as it runs, until the share ends: never otherwise, and no ACCESS_BACKGROUND_LOCATION. -->
++         and Stop for as long as it runs, until the share ends: never otherwise. ACCESS_BACKGROUND_LOCATION ("Allow all
++         the time", asked after a share starts with the app's reason) only lets a phone restart (LocationBoot) start the
++         service again for the shares the person had on. -->
+     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+@@ -137,6 +142,12 @@
+         android:label="${appLabel}"
+         android:theme="@style/Theme.moqui_mobile"
+         android:usesCleartextTraffic="${usesCleartextTraffic}">
++        <service android:name="org.moqui.models.ModelJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
++        <service android:name="org.moqui.mobile.MapTransfer" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync" />
++        <service android:name="org.moqui.mobile.MapGuide" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="location" />
++        <receiver android:name="org.moqui.mobile.MapBoot" android:exported="false">
++            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
++        </receiver>
+         <!-- The WebView sends Google no metrics of this app, even on a phone whose owner allows usage reports
+             (SEC-CLI-123). -->
+         <meta-data
+@@ -301,6 +312,13 @@
+             android:name=".LocationShareService"
+             android:exported="false"
+             android:foregroundServiceType="location" />
++        <!-- A phone restart or an app update: the shares the person had on are sent again (LocationShare.booted). -->
++        <receiver android:name=".LocationBoot" android:exported="false">
++            <intent-filter>
++                <action android:name="android.intent.action.BOOT_COMPLETED" />
++                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
++            </intent-filter>
++        </receiver>
+         <service
+             android:name=".CallService"
+             android:exported="false"
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
 new file mode 100644
 index 000000000..ef2be2f68
@@ -1620,11 +2006,1105 @@ index 000000000..ef2be2f68
 +    }
 +    static synchronized void remove(String operation) { if(operation!=null && operation.equals(id))clear(); }
 +}
+diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationQueue.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationQueue.kt
+new file mode 100644
+index 000000000..88bb408d7
+--- /dev/null
++++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationQueue.kt
+@@ -0,0 +1,242 @@
++// This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License.
++
++package org.moqui.mobile
++
++import android.content.Context
++import android.security.keystore.KeyGenParameterSpec
++import android.security.keystore.KeyProperties
++import android.util.Log
++import java.io.DataInputStream
++import java.io.DataOutputStream
++import java.io.EOFException
++import java.io.File
++import java.io.FileInputStream
++import java.io.FileOutputStream
++import java.security.KeyStore
++import java.security.MessageDigest
++import java.security.SecureRandom
++import javax.crypto.Cipher
++import javax.crypto.KeyGenerator
++import javax.crypto.SecretKey
++import javax.crypto.spec.GCMParameterSpec
++import javax.crypto.spec.SecretKeySpec
++
++/**
++ * The fixes of each share sent from this phone that its server has not taken yet ([LocationShareService]): every fix
++ * is kept here first, so none is lost with no network, a process Android ended or a phone restart, and sent from here
++ * in the order it was taken. At most [LocationRules.QUEUE_MAX] fixes and [LocationRules.QUEUE_KEEP_MS] a share; past
++ * either the oldest go first. Encrypted at rest: each record is sealed with AES-GCM by a data key that is itself sealed
++ * by a key of the Android Keystore, which never leaves it. A share's file is one record per fix, appended; the time up
++ * to which its server took the fixes is kept beside it, and the file is written again only once most of it was sent.
++ * No position is logged.
++ */
++internal object LocationQueue {
++    private const val TAG = LocationShare.TAG
++    private const val ALIAS = "moqui-location-queue"
++    private const val GCM_BITS = 128
++    private const val IV_BYTES = 12
++
++    /** One fix kept: its time (epoch ms, the device's) and its JSON as the reporter takes it. */
++    class Kept(val time: Long, val json: String)
++
++    private class Queue(val file: File, val mark: File) {
++        val fixes = ArrayDeque<Kept>()
++        /** Records in the file, sent ones included: the file is written again once most of them were sent. */
++        var records = 0
++    }
++
++    private val queues = HashMap<String, Queue>()
++    @Volatile private var dataKey: SecretKey? = null
++
++    private fun dir(context: Context) = File(context.filesDir, "location-queue").apply { mkdirs() }
++
++    private fun nameOf(key: String): String =
++        MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }.take(32)
++
++    /** The data key, made once and kept sealed by the Keystore's key; null when the Keystore cannot be used. */
++    @Synchronized
++    private fun key(context: Context): SecretKey? {
++        dataKey?.let { return it }
++        return try {
++            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
++            val wrap = (store.getKey(ALIAS, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
++                .apply {
++                    init(
++                        KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
++                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
++                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
++                            .setKeySize(256)
++                            .build()
++                    )
++                }.generateKey()
++            val sealed = File(dir(context), "key")
++            val bytes = if (sealed.exists()) {
++                val all = sealed.readBytes()
++                Cipher.getInstance("AES/GCM/NoPadding").run {
++                    init(Cipher.DECRYPT_MODE, wrap, GCMParameterSpec(GCM_BITS, all, 0, IV_BYTES))
++                    doFinal(all, IV_BYTES, all.size - IV_BYTES)
++                }
++            } else {
++                val fresh = ByteArray(32).also { SecureRandom().nextBytes(it) }
++                val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, wrap) }
++                val out = cipher.iv + cipher.doFinal(fresh)
++                val temp = File(sealed.path + ".new")
++                temp.writeBytes(out)
++                temp.renameTo(sealed)
++                fresh
++            }
++            SecretKeySpec(bytes, "AES").also { dataKey = it }
++        } catch (err: Exception) {
++            // a Keystore that fails, or a sealed key that no longer opens (the app's data restored elsewhere): the
++            // fixes are kept in memory only, never written in the clear
++            Log.w(TAG, "The location queue's key is not available: ${err.javaClass.simpleName}")
++            null
++        }
++    }
++
++    private fun seal(key: SecretKey, plain: ByteArray): ByteArray {
++        val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
++        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_BITS, iv)) }
++        return iv + cipher.doFinal(plain)
++    }
++
++    private fun open(key: SecretKey, sealed: ByteArray): ByteArray =
++        Cipher.getInstance("AES/GCM/NoPadding").run {
++            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_BITS, sealed, 0, IV_BYTES))
++            doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
++        }
++
++    /** The queue of `share` (`account/shareId`), read from its file the first time. */
++    private fun queue(context: Context, share: String): Queue {
++        queues[share]?.let { return it }
++        val name = nameOf(share)
++        val q = Queue(File(dir(context), "$name.q"), File(dir(context), "$name.sent"))
++        val sentThrough = runCatching { q.mark.readText().trim().toLong() }.getOrDefault(Long.MIN_VALUE)
++        val key = if (q.file.exists()) key(context) else null
++        if (key != null) {
++            try {
++                DataInputStream(FileInputStream(q.file).buffered()).use { input ->
++                    while (true) {
++                        val size = try { input.readInt() } catch (_: EOFException) { break }
++                        if (size <= 0 || size > 64 * 1024) break
++                        val sealed = ByteArray(size)
++                        try { input.readFully(sealed) } catch (_: EOFException) { break }
++                        q.records++
++                        val text = runCatching { String(open(key, sealed)) }.getOrNull() ?: continue
++                        val at = text.indexOf('\n')
++                        if (at <= 0) continue
++                        val time = text.substring(0, at).toLongOrNull() ?: continue
++                        if (time > sentThrough) q.fixes.addLast(Kept(time, text.substring(at + 1)))
++                    }
++                }
++            } catch (err: Exception) {
++                Log.w(TAG, "A location queue was not read whole: ${err.javaClass.simpleName}")
++            }
++        }
++        queues[share] = q
++        return q
++    }
++
++    /**
++     * A fix of `share` taken at `time`, kept until its server takes it; the oldest go past [LocationRules.QUEUE_MAX] or
++     * [LocationRules.QUEUE_KEEP_MS]. The number kept now.
++     */
++    @Synchronized
++    fun add(context: Context, share: String, time: Long, json: String): Int {
++        val q = queue(context, share)
++        // in order of time: a fix older than the newest kept (a provider's late one) is passed over
++        if (q.fixes.lastOrNull()?.let { time <= it.time } == true) return q.fixes.size
++        q.fixes.addLast(Kept(time, json))
++        val drop = LocationRules.queueDrop(q.fixes.size, q.fixes.firstOrNull()?.time ?: time, time) { q.fixes[it].time }
++        if (drop > 0) {
++            val through = q.fixes[drop - 1].time
++            repeat(drop) { q.fixes.removeFirst() }
++            mark(q, through)
++        }
++        val key = key(context)
++        if (key != null) {
++            try {
++                DataOutputStream(FileOutputStream(q.file, true).buffered()).use { out ->
++                    val sealed = seal(key, "$time\n$json".toByteArray())
++                    out.writeInt(sealed.size)
++                    out.write(sealed)
++                }
++                q.records++
++            } catch (err: Exception) {
++                Log.w(TAG, "A fix was kept in memory only: ${err.javaClass.simpleName}")
++            }
++        }
++        return q.fixes.size
++    }
++
++    /** The oldest `max` fixes of `share` not yet taken by its server. */
++    @Synchronized
++    fun peek(context: Context, share: String, max: Int): List<Kept> = queue(context, share).fixes.take(max)
++
++    /** How many fixes of `share` wait for its server. */
++    @Synchronized
++    fun count(context: Context, share: String): Int = queue(context, share).fixes.size
++
++    /**
++     * The server took the fixes of `share` up to `through` (its time, epoch ms): they go, and the file is written again
++     * with what is left once most of it was sent, or removed when none is left.
++     */
++    @Synchronized
++    fun taken(context: Context, share: String, through: Long) {
++        val q = queue(context, share)
++        var gone = 0
++        while (q.fixes.firstOrNull()?.let { it.time <= through } == true) {
++            q.fixes.removeFirst()
++            gone++
++        }
++        if (gone == 0) return
++        if (q.fixes.isEmpty()) {
++            q.file.delete()
++            q.mark.delete()
++            q.records = 0
++            return
++        }
++        mark(q, through)
++        if (q.records > 2 * q.fixes.size + 500) rewrite(context, q)
++    }
++
++    /** Every fix of `share` dropped: it is no longer sent (stopped, ended, signed out). */
++    @Synchronized
++    fun drop(context: Context, share: String) {
++        val q = queue(context, share)
++        q.fixes.clear()
++        q.file.delete()
++        q.mark.delete()
++        queues.remove(share)
++    }
++
++    /** How many fixes wait for each share of `shares`, by key. */
++    @Synchronized
++    fun counts(context: Context, shares: List<String>): Map<String, Int> = shares.associateWith { queue(context, it).fixes.size }
++
++    private fun mark(q: Queue, through: Long) {
++        runCatching {
++            val temp = File(q.mark.path + ".new")
++            temp.writeText(through.toString())
++            temp.renameTo(q.mark)
++        }
++    }
++
++    private fun rewrite(context: Context, q: Queue) {
++        val key = key(context) ?: return
++        val temp = File(q.file.path + ".new")
++        try {
++            DataOutputStream(FileOutputStream(temp).buffered()).use { out ->
++                for (fix in q.fixes) {
++                    val sealed = seal(key, "${fix.time}\n${fix.json}".toByteArray())
++                    out.writeInt(sealed.size)
++                    out.write(sealed)
++                }
++            }
++            if (temp.renameTo(q.file)) q.records = q.fixes.size
++        } catch (err: Exception) {
++            temp.delete()
++            Log.w(TAG, "A location queue was not written again: ${err.javaClass.simpleName}")
++        }
++    }
++}
+diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationRules.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationRules.kt
+index 32d68c5d5..a928b9835 100644
+--- a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationRules.kt
++++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationRules.kt
+@@ -15,9 +15,48 @@ import kotlin.math.sqrt
+  */
+ object LocationRules {
+     /** Moving: a fix every few seconds, at least the share's own interval (location@min-interval-seconds). */
+-    const val MOVING_MS = 5_000L
+-    /** Still: a fix every half minute, so a still phone spends little battery and the audience still sees it is fresh. */
+-    const val STILL_MS = 30_000L
++    const val MOVING_MS = 10_000L
++    /**
++     * Still: a fix every five minutes at balanced accuracy, so a still phone spends little battery (the significant
++     * motion sensor, where the phone has one, says at once when it moves again) and the audience still sees it is fresh.
++     */
++    const val STILL_MS = 300_000L
++    /** Still is only after this long with no movement, so a stop at a light does not slow the fixes. */
++    const val STILL_AFTER_MS = 120_000L
++    /** The most fixes a share keeps with no network; past it the oldest go. */
++    const val QUEUE_MAX = 100_000
++    /** The longest a fix is kept with no network: a week. */
++    const val QUEUE_KEEP_MS = 7L * 24 * 3_600_000
++
++    /**
++     * How many of the oldest fixes of a share's queue go when one is added at `nowMs`: past [QUEUE_MAX], and those older
++     * than [QUEUE_KEEP_MS]. `timeAt(i)` is the time of the i-th oldest; `size` how many there are.
++     */
++    fun queueDrop(size: Int, oldestMs: Long, nowMs: Long, timeAt: (Int) -> Long): Int {
++        var drop = maxOf(0, size - QUEUE_MAX)
++        if (oldestMs >= nowMs - QUEUE_KEEP_MS) return drop
++        while (drop < size - 1 && timeAt(drop) < nowMs - QUEUE_KEEP_MS) drop++
++        return drop
++    }
++
++    /**
++     * Whether the phone counts as still: it did not move for [STILL_AFTER_MS] (`lastMovedMs`, when a fix last showed it
++     * moving, or the motion sensor did).
++     */
++    fun still(lastMovedMs: Long, nowMs: Long): Boolean = nowMs - lastMovedMs >= STILL_AFTER_MS
++
++    /** The notification's line for the fixes that wait for a network: none when no fix waits. */
++    fun waitingText(waiting: Int): String? = when {
++        waiting <= 0 -> null
++        waiting == 1 -> "1 position waiting to send"
++        else -> "$waiting positions waiting to send"
++    }
++
++    /**
++     * Whether a share stops at its end on the phone: an ongoing one runs until a report says it ended (its server
++     * moves the end forward, also while the phone has no network).
++     */
++    fun endsHere(ongoing: Boolean, thruMs: Long, nowMs: Long): Boolean = !ongoing && nowMs >= thruMs
+     /** Faster than this (metres a second) is moving: a walk is about 1.4. */
+     const val MOVING_SPEED = 0.8
+     /** Farther than this from the last fix (metres) is moving, for a fix with no speed. */
+@@ -118,6 +157,13 @@ object LocationRules {
+     /** The accuracy asked of Android (API 31+ `LocationRequest`): high for an exact share, balanced for approximate. */
+     fun quality(exact: Boolean): String = if (exact) "high" else "balanced"
+ 
++    /**
++     * The accuracy asked while the phone is still. Balanced (Wi-Fi and cell, the GPS off) only when the significant
++     * motion sensor can say that the phone moves again: balanced gives no fix with no Wi-Fi or cell location (out of
++     * coverage, or a phone without a network location provider), and then only a fix could show that the phone moves.
++     */
++    fun stillQuality(exact: Boolean, motionSensor: Boolean): String = if (motionSensor) "balanced" else quality(exact)
++
+     /**
+      * The periodic check of the notification: with notifications off nothing is sent (`stop`, and the shares are
+      * stopped on their servers), else it is posted again (`repost`: one the person dismissed comes back).
+diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationShare.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationShare.kt
+index 798b32841..66ac8b279 100644
+--- a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationShare.kt
++++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationShare.kt
+@@ -12,11 +12,18 @@ import android.content.Context
+ import android.content.Intent
+ import android.content.pm.PackageManager
+ import android.content.pm.ServiceInfo
++import android.hardware.Sensor
++import android.hardware.SensorManager
++import android.hardware.TriggerEvent
++import android.hardware.TriggerEventListener
+ import android.location.Location
+ import android.location.LocationListener
+ import android.location.LocationManager
+ import android.location.LocationRequest
++import android.net.ConnectivityManager
++import android.net.Network
+ import android.net.Uri
++import android.os.BatteryManager
+ import android.os.Build
+ import android.os.Bundle
+ import android.os.Handler
+@@ -40,8 +47,9 @@ import java.util.concurrent.TimeUnit
+  * Live location sent from this phone (plans/archive/Location-Sharing.md §3.4): a share the person started, or took over with
+  * Send from this device, on the Maps page, sent by [LocationShareService], a foreground service of type location, also
+  * while the app is in the background, with its notification ("Sharing your location with Sam until 15:30", Stop) for as
+- * long as it runs. It is started only from the page's Share while the app is in front ([start], the host command
+- * `location_share_start`), so the app has no background location permission, and only once the person said Send in the
++ * long as it runs. It is started from the page's Share while the app is in front ([start], the host command
++ * `location_share_start`), and again for the same shares after a phone restart only when the person allowed location
++ * all the time ([booted]), and only once the person said Send in the
+  * app's own dialog, whose words (whom with, until when) are the server's: that dialog, not the page, is the control. The page asks [allow] first, which gives
+  * the reason before Android's question. Each fix goes to Rust (`Native.reportLocation`, the host command
+  * `report_location`) on this object's own thread ([work]), never the native code's shared one, which pushes and a
+@@ -59,7 +67,14 @@ object LocationShare {
+     /** The notification was dismissed (Android 14+ lets the person): it is shown again while the shares are sent. */
+     internal const val ACTION_REPOST = "org.moqui.mobile.LOCATION_REPOST"
+     const val ASK_LOCATION = 4
++    /** "Allow all the time", asked after a share starts ([keepOn]): its answer needs nothing more. */
++    const val ASK_BACKGROUND = 41
+     private const val PREFS = "moqui-location"
++    /** The shares sent from here, kept for a phone restart ([save]). */
++    private const val SAVED = "active"
++    /** A phone restart could not send the shares again (no "Allow all the time"): said at the next app open. */
++    private const val RESTART_NOTICE = "restartNotice"
++    internal const val RESTART_ID = 7308
+     /** The longest [allow] waits for the person's answer. */
+     private const val ASK_WAIT_S = 60L
+ 
+@@ -76,6 +91,10 @@ object LocationShare {
+         val audience: String,
+         /** The end as the server words it in the owner's zone: "15:30", or "Fri 09:00" when not today. */
+         val untilText: String,
++        /** It runs until its owner stops it: its server moves its end forward, so the phone does not end it at [thruMs]. */
++        val ongoing: Boolean = false,
++        /** The share as Rust gave it ([of]), kept so a phone restart sends it again ([LocationShare.restore]). */
++        val json: String = "",
+     ) {
+         val key: String get() = LocationRules.stopKey(account, shareId)
+ 
+@@ -85,7 +104,8 @@ object LocationShare {
+                 val o = JSONObject(json)
+                 Sent(
+                     o.getString("account"), o.getString("shareId"), o.getLong("thruDate"), o.optBoolean("approximate"),
+-                    o.getLong("intervalSeconds") * 1000L, o.optString("audience"), o.optString("untilText")
++                    o.getLong("intervalSeconds") * 1000L, o.optString("audience"), o.optString("untilText"),
++                    o.optBoolean("ongoing"), json
+                 )
+             } catch (err: Exception) {
+                 Log.w(TAG, "Not a share to send: ${err.message}")
+@@ -122,9 +142,92 @@ object LocationShare {
+         } catch (err: Throwable) {
+             Log.w(TAG, "Rust was not told share ${gone.shareId} is no longer sent: ${err.message}")
+         }
++        app?.let {
++            save(it)
++            LocationQueue.drop(it, key)
++        }
+         return true
+     }
+ 
++    /** The application, once a share was started or restored: where the shares and their fixes are kept. */
++    @Volatile private var app: Context? = null
++
++    /**
++     * The shares sent from here kept in the app's preferences, so a phone restart, or a process Android ended, sends
++     * them again ([restore]). Only what the server said of each (`read_share`), never a position.
++     */
++    private fun save(context: Context) {
++        val list = JSONArray()
++        sent().forEach { if (it.json.isNotEmpty()) list.put(it.json) }
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(SAVED, list.toString()).apply()
++    }
++
++    /** The shares kept by [save] that have not ended on the phone at `nowMs`. */
++    internal fun saved(context: Context, nowMs: Long = System.currentTimeMillis()): List<Sent> {
++        val text = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(SAVED, null) ?: return emptyList()
++        val list = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
++        return (0 until list.length()).mapNotNull { Sent.of(list.optString(it)) }
++            .filter { !LocationRules.endsHere(it.ongoing, it.thruMs, nowMs) }
++    }
++
++    /**
++     * The shares the person had on before a phone restart or the end of the process (`why`): sent from here again, each
++     * begun again in Rust with the audience the person confirmed, which the server checks on each report (a changed
++     * audience pauses it, as any report does). The shares restored.
++     */
++    internal fun restore(context: Context, why: String): List<Sent> {
++        val appContext = context.applicationContext
++        app = appContext
++        val kept = saved(appContext)
++        if (kept.isEmpty()) return emptyList()
++        if (!Native.ensure(appContext)) {
++            Log.w(TAG, "The shares were not restored ($why): the native code did not start")
++            return emptyList()
++        }
++        val restored = ArrayList<Sent>()
++        for (share in kept) {
++            if (synchronized(this) { shares.containsKey(share.key) }) continue
++            val begun = try {
++                Native.beginLocation(share.json)
++            } catch (err: Throwable) {
++                Log.w(TAG, "Rust did not take share ${share.shareId} again ($why): ${err.message}")
++                false
++            }
++            if (!begun) continue
++            synchronized(this) { shares[share.key] = share }
++            restored.add(share)
++        }
++        if (restored.isNotEmpty()) Log.i(TAG, "${restored.size} shares are sent again ($why)")
++        return restored
++    }
++
++    /**
++     * Android refused the service (started from the background with no "Allow all the time"): the shares are no longer
++     * sent now, but stay kept, and the next app open asks to resume them ([appOpened]).
++     */
++    internal fun unload(context: Context) {
++        val gone = synchronized(this) { shares.values.toList().also { shares.clear() } }
++        for (share in gone) runCatching { Native.forgetLocation(share.account, share.shareId) }
++        if (gone.isNotEmpty())
++            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(RESTART_NOTICE, true).apply()
++    }
++
++    /** The end of a share as its server last answered it (an ongoing share's moves forward). */
++    internal fun moved(key: String, thruMs: Long) {
++        val changed = synchronized(this) {
++            val share = shares[key] ?: return
++            if (thruMs <= share.thruMs) return
++            shares[key] = share.copy(thruMs = thruMs, json = runCatching { JSONObject(share.json).put("thruDate", thruMs).toString() }.getOrDefault(share.json))
++            true
++        }
++        if (changed) app?.let { save(it) }
++    }
++
++    /** Whether the phone may read the location with the app in the background ("Allow all the time"). */
++    fun background(context: Context): Boolean = permitted(context) &&
++        (Build.VERSION.SDK_INT < 29 ||
++            context.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) == PackageManager.PERMISSION_GRANTED)
++
+     /** The share sent from here by its key, as it is now; null once it is no longer sent. */
+     @Synchronized
+     fun current(key: String): Sent? = shares[key]
+@@ -242,14 +345,19 @@ object LocationShare {
+             return "declined"
+         }
+         // sent from now on, no longer paused (a share whose audience changed, confirmed again from the page)
++        this.app = app
+         val nonePaused = synchronized(this) {
+             shares[share.key] = share
+             paused.remove(share.key)
+             paused.isEmpty()
+         }
++        save(app)
+         if (nonePaused) app.getSystemService(NotificationManager::class.java)?.cancel(PAUSED_ID)
+         return try {
+             ContextCompat.startForegroundService(app, Intent(app, LocationShareService::class.java))
++            // after the share started: what keeps it on through a restart and the phone's battery saving, each said
++            // first in the app's own words
++            confirming { keepOn(app) }
+             "started"
+         } catch (err: Exception) {
+             Log.w(TAG, "The location service did not start: ${err.message}")
+@@ -267,7 +375,8 @@ object LocationShare {
+     private fun confirm(context: Context, share: Sent): Boolean {
+         val activity = CallManager.appActivity() ?: return false
+         val whom = LocationRules.confirmWhom(share.audience) ?: context.getString(R.string.location_confirm_whom_default)
+-        val until = share.untilText.ifBlank { LocationRules.untilFallback(share.thruMs, System.currentTimeMillis()) }
++        val until = if (share.ongoing) context.getString(R.string.location_until_stopped)
++            else share.untilText.ifBlank { LocationRules.untilFallback(share.thruMs, System.currentTimeMillis()) }
+         val text = context.getString(
+             if (share.approximate) R.string.location_confirm_text_approximate else R.string.location_confirm_text, whom, until
+         )
+@@ -420,6 +529,169 @@ object LocationShare {
+         }
+     }
+ 
++    /**
++     * After a share starts, with the app in front: the two settings that keep it on, each explained in the app's own
++     * dialog before Android's screen, and each asked only while it is not given. "Allow all the time" (location in the
++     * background) lets a phone restart send the share again; leaving the app out of battery optimization keeps Android,
++     * and the phone maker's own battery saving, from stopping it in the background. Not now leaves it as it is; the
++     * share is sent either way while the phone stays on.
++     */
++    private fun keepOn(context: Context) {
++        val app = context.applicationContext
++        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        if (!background(app) && Build.VERSION.SDK_INT >= 29) {
++            if (ask(app, R.string.location_background_title, R.string.location_background_text)) {
++                val bg = Manifest.permission.ACCESS_BACKGROUND_LOCATION
++                val activity = CallManager.appActivity()
++                Handler(Looper.getMainLooper()).post {
++                    try {
++                        // asked once by Android's own dialog (on Android 11+ it opens the app's location setting);
++                        // after that, the app's settings, where the person chooses Allow all the time
++                        if (activity != null && (!prefs.getBoolean("askedBackground", false) || activity.shouldShowRequestPermissionRationale(bg))) {
++                            prefs.edit().putBoolean("askedBackground", true).apply()
++                            activity.requestPermissions(arrayOf(bg), ASK_BACKGROUND)
++                        } else fix(app)
++                    } catch (err: Exception) {
++                        Log.w(TAG, "The background location question did not open: ${err.message}")
++                    }
++                }
++            }
++        }
++        val power = app.getSystemService(android.os.PowerManager::class.java)
++        if (power != null && !power.isIgnoringBatteryOptimizations(app.packageName)) {
++            if (ask(app, R.string.location_battery_title, R.string.location_battery_text)) {
++                try {
++                    app.startActivity(
++                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${app.packageName}"))
++                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++                    )
++                } catch (err: Exception) {
++                    // a phone with no such screen: the list of apps, where the person finds this one
++                    try {
++                        app.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
++                    } catch (_: Exception) {
++                        Log.w(TAG, "The battery optimization setting did not open: ${err.message}")
++                    }
++                }
++            }
++        }
++    }
++
++    /** The app's own question, Continue or Not now, on the app in front; whether the person said Continue. */
++    private fun ask(context: Context, title: Int, text: Int): Boolean {
++        val activity = CallManager.appActivity() ?: return false
++        val waiting = CountDownLatch(1)
++        var yes = false
++        Handler(Looper.getMainLooper()).post {
++            if (activity.isFinishing || activity.isDestroyed) {
++                waiting.countDown()
++                return@post
++            }
++            val label = context.applicationInfo.loadLabel(context.packageManager).toString()
++            ObscuredTouches.show(
++                android.app.AlertDialog.Builder(activity)
++                    .setTitle(title)
++                    .setMessage(context.getString(text, label))
++                    .setPositiveButton(R.string.ask_continue) { _, _ -> yes = true }
++                    .setNegativeButton(R.string.ask_not_now, null)
++                    .setOnDismissListener { waiting.countDown() }
++            )
++        }
++        waiting.await(ASK_WAIT_S * 5, TimeUnit.SECONDS)
++        return yes
++    }
++
++    /**
++     * A phone restart ([LocationBoot]): the shares that were on are sent again when the app may read the location in
++     * the background, with a notice that says so; else they wait, a notice says so, and the next app open asks to
++     * resume them ([appOpened]).
++     */
++    internal fun booted(context: Context) {
++        val app = context.applicationContext
++        val kept = saved(app)
++        if (kept.isEmpty()) return
++        ensureChannel(app)
++        val resumed = background(app) && notificationsShown(app) && restore(app, "restart").isNotEmpty() && try {
++            ContextCompat.startForegroundService(app, Intent(app, LocationShareService::class.java))
++            true
++        } catch (err: Exception) {
++            Log.w(TAG, "The location service did not start after a restart: ${err.message}")
++            sent().forEach { synchronized(this) { shares.remove(it.key) } }
++            false
++        }
++        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        prefs.edit().putBoolean(RESTART_NOTICE, !resumed).apply()
++        notice(
++            app,
++            if (resumed) R.string.location_restart_resumed_title else R.string.location_restart_paused_title,
++            if (resumed) R.string.location_restart_resumed_text else R.string.location_restart_paused_text
++        )
++        Log.i(TAG, if (resumed) "Sharing resumed after a phone restart" else "Sharing waits for the app after a phone restart")
++    }
++
++    private fun notice(context: Context, title: Int, text: Int) {
++        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
++            PendingIntent.getActivity(context, 3, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
++        }
++        val words = context.getString(text)
++        val notification = NotificationCompat.Builder(context, CHANNEL)
++            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
++            .setContentTitle(context.getString(title))
++            .setContentText(words)
++            .setStyle(NotificationCompat.BigTextStyle().bigText(words))
++            .setAutoCancel(true)
++            .apply { if (open != null) setContentIntent(open) }
++            .build()
++        try {
++            context.getSystemService(NotificationManager::class.java)?.notify(RESTART_ID, notification)
++        } catch (err: SecurityException) {
++            Log.i(TAG, "The restart notice is not shown: ${err.message}")
++        }
++    }
++
++    /**
++     * The app in front ([MainActivity.onResume]) after a phone restart that could not send the shares again: a dialog
++     * says so, with Resume (sent again from now, the app in front) and the reason (Allow all the time). Once.
++     */
++    fun appOpened(activity: android.app.Activity) {
++        val app = activity.applicationContext
++        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        if (!prefs.getBoolean(RESTART_NOTICE, false)) return
++        prefs.edit().putBoolean(RESTART_NOTICE, false).apply()
++        val kept = saved(app)
++        if (kept.isEmpty()) return
++        app.getSystemService(NotificationManager::class.java)?.cancel(RESTART_ID)
++        ObscuredTouches.show(
++            android.app.AlertDialog.Builder(activity)
++                .setTitle(R.string.location_restart_paused_title)
++                .setMessage(R.string.location_restart_notice)
++                .setPositiveButton(R.string.location_resume) { _, _ ->
++                    if (restore(app, "app open").isNotEmpty() && permitted(app) && notificationsShown(app)) {
++                        try {
++                            ContextCompat.startForegroundService(app, Intent(app, LocationShareService::class.java))
++                            confirming { keepOn(app) }
++                        } catch (err: Exception) {
++                            Log.w(TAG, "The location service did not start again: ${err.message}")
++                            sent().forEach { remove(it.key) }
++                        }
++                    }
++                }
++                .setNegativeButton(R.string.location_stop) { _, _ ->
++                    // the person chose Stop: each share stopped on its server, durably
++                    for (share in kept) LocationStops.add(app, share.account, share.shareId, share.thruMs)
++                    app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(SAVED).apply()
++                }
++        )
++    }
++
++    /** How many fixes wait for a network, each share of `account` sent from here by its id (MR Map's page asks). */
++    @JvmStatic
++    fun waiting(context: Context, account: String): JSONObject {
++        val out = JSONObject()
++        for (share in sent().filter { it.account == account }) out.put(share.shareId, LocationQueue.count(context.applicationContext, share.key))
++        return out
++    }
++
+     /** The page stopped a share, or it is sent elsewhere now (`location_share_stop`): no longer sent from here. */
+     @JvmStatic
+     fun stop(context: Context, account: String, shareId: String) {
+@@ -439,6 +711,7 @@ object LocationShare {
+      * from here is no longer sent, and is stopped on its server, durably ([LocationStops]: tried until the server confirms, with a "Stopping" notification until then).
+      */
+     internal fun stopAll(context: Context) {
++        app = context.applicationContext
+         val sent = sent()
+         for (share in sent) {
+             remove(share.key)
+@@ -504,8 +777,10 @@ object LocationShare {
+             PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+         }
+         val last = sent.maxByOrNull { it.thruMs }
+-        val until = last?.untilText?.ifBlank { null } ?: LocationRules.untilFallback(last?.thruMs ?: System.currentTimeMillis(), System.currentTimeMillis())
+-        val text = LocationRules.notificationText(sent.map { it.audience }, until)
++        val until = if (sent.isNotEmpty() && sent.all { it.ongoing }) context.getString(R.string.location_until_stopped)
++            else last?.untilText?.ifBlank { null } ?: LocationRules.untilFallback(last?.thruMs ?: System.currentTimeMillis(), System.currentTimeMillis())
++        val waiting = LocationRules.waitingText(sent.sumOf { LocationQueue.count(context.applicationContext, it.key) })
++        val text = LocationRules.notificationText(sent.map { it.audience }, until) + (waiting?.let { "\n$it" } ?: "")
+         return NotificationCompat.Builder(context, CHANNEL)
+             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+             .setContentTitle(context.getString(R.string.location_sharing_title))
+@@ -525,29 +800,41 @@ object LocationShare {
+ /**
+  * The foreground service of type location that sends the shares of [LocationShare] (plans/archive/Location-Sharing.md §3.4):
+  * Android's LocationManager (no Google Play services), at the interval and accuracy [LocationRules] choose from the
+- * shares (a few seconds moving, longer still, an approximate share's own interval at a low-power, approximate
+- * accuracy), each fix handed to Rust on the location thread, at most one report a share queued or under way, and what
+- * it came to read back: a stopped share goes, a point that waits is sent again when its wait is over. A check each half
+- * minute ends a share at its end, every share when the permission is gone, and every share (stopped on its server) when
+- * notifications are off, else posts the notification again. Started only by [LocationShare.start]; not sticky, so a
+- * process Android ended does not start it again in the background.
++ * shares: a fix every few seconds while the phone moves, one every few minutes at balanced accuracy once it was still
++ * for two minutes, and fast again as soon as the significant motion sensor (where the phone has one) or a fix says it
++ * moves. Each fix, with the battery level, is first kept in [LocationQueue] (encrypted, a week at most), then sent in
++ * the order it was taken: one batch of what waits, or one at a time to a server with no batch transition, on the
++ * location thread; a fix the server took is let go, none is sent twice, and a network that comes back sends what waits
++ * at once. A check each half minute ends a share at its end (an ongoing share's end is the server's), every share when
++ * the permission is gone, and every share (stopped on its server) when notifications are off, else posts the
++ * notification again, with the number of positions waiting to send. Started by [LocationShare.start], by a phone
++ * restart ([LocationBoot]) and by Android again after it ended the process (sticky), each time with the shares the
++ * person had on.
+  */
+ class LocationShareService : Service(), LocationListener {
+     companion object {
+         const val ACTION_CHANGED = "org.moqui.mobile.LOCATION_CHANGED"
+         private const val CHECK_MS = 30_000L
++        /** The most fixes of a share in one batch (`report#Positions` takes 500). */
++        private const val BATCH = 500
+     }
+ 
+     private val main = Handler(Looper.getMainLooper())
+     private var manager: LocationManager? = null
+     private var asked: Triple<String, Long, String>? = null
+     private var moving = true
++    /** When a fix or the motion sensor last showed the phone moving. */
++    private var movedAt = System.currentTimeMillis()
+     private var last: Location? = null
+     private var inForeground = false
+-    private val waiting = HashSet<String>()
+-    /** The shares with a report under way, and the newest fix that came meanwhile for each (one queued at most). */
++    /** The shares with a report under way. */
+     private val inFlight = HashSet<String>()
+-    private val queued = HashMap<String, String>()
++    /** The shares whose next send is set for later (a wait the server or the interval asked). */
++    private val scheduled = HashMap<String, Runnable>()
++    /** The shares whose server has no batch transition: their fixes go one at a time. */
++    private val single = HashSet<String>()
++    private var network: ConnectivityManager.NetworkCallback? = null
++    private var motion: TriggerEventListener? = null
+     private val check = object : Runnable {
+         override fun run() {
+             checkShares()
+@@ -564,6 +851,9 @@ class LocationShareService : Service(), LocationListener {
+             end()
+             return START_NOT_STICKY
+         }
++        // started again by Android after it ended the process: the shares the person had on, when the app may still
++        // read the location in the background
++        if (intent == null && LocationShare.sent().isEmpty() && LocationShare.background(this)) LocationShare.restore(this, "service restart")
+         val sent = LocationShare.sent()
+         if (!inForeground) {
+             // in the foreground at once, as Android asks of a service started for the foreground, even to end
+@@ -578,7 +868,7 @@ class LocationShareService : Service(), LocationListener {
+             } catch (err: Exception) {
+                 // Android refused (not started from the app in front, or no permission): nothing is sent from here
+                 Log.w(LocationShare.TAG, "The location service could not run: ${err.message}")
+-                sent.forEach { LocationShare.remove(it.key) }
++                LocationShare.unload(this)
+                 end()
+                 return START_NOT_STICKY
+             }
+@@ -590,9 +880,11 @@ class LocationShareService : Service(), LocationListener {
+         // a change, a dismissed notification (ACTION_REPOST) or a new share: the notification again, and the fixes
+         post(sent)
+         listen()
++        watchNetwork()
++        for (share in sent) flush(share.key)
+         main.removeCallbacks(check)
+         main.postDelayed(check, CHECK_MS)
+-        return START_NOT_STICKY
++        return START_STICKY
+     }
+ 
+     private fun post(sent: List<LocationShare.Sent>) {
+@@ -615,7 +907,10 @@ class LocationShareService : Service(), LocationListener {
+             return
+         }
+         val interval = LocationRules.serviceIntervalMs(sent.map { it.approximate to it.intervalMs }, moving)
+-        val quality = LocationRules.quality(exact)
++        // still: balanced accuracy (Wi-Fi and cell), the GPS off between fixes, when the motion sensor can wake it;
++        // without the sensor a fix at the still interval is what shows the phone moving again
++        val motionSensor = getSystemService(SensorManager::class.java)?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION) != null
++        val quality = if (moving) LocationRules.quality(exact) else LocationRules.stillQuality(exact, motionSensor)
+         if (asked == Triple(provider, interval, quality)) return
+         try {
+             lm.removeUpdates(this)
+@@ -628,21 +923,83 @@ class LocationShareService : Service(), LocationListener {
+                 lm.requestLocationUpdates(provider, interval, 0f, this, Looper.getMainLooper())
+             }
+             asked = Triple(provider, interval, quality)
++            Log.i(LocationShare.TAG, "Location asked every ${interval / 1000} s (${if (moving) "moving" else "still"})")
+         } catch (err: SecurityException) {
+             // a provider this permission does not reach: wait for one (a provider turned on), as with none; the
+             // half-minute check stops the shares once the permission is gone
+             Log.i(LocationShare.TAG, "The location provider $provider is not allowed: the shares wait for one")
+             asked = null
+         }
++        if (!moving) armMotion() else disarmMotion()
++    }
++
++    /** Still: the significant motion sensor says when the phone moves again, and the fixes speed up at once. */
++    private fun armMotion() {
++        if (motion != null) return
++        val sensors = getSystemService(SensorManager::class.java) ?: return
++        val sensor = sensors.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION) ?: return
++        val listener = object : TriggerEventListener() {
++            override fun onTrigger(event: TriggerEvent?) {
++                main.post {
++                    motion = null
++                    movedAt = System.currentTimeMillis()
++                    if (!moving) {
++                        Log.i(LocationShare.TAG, "Significant motion: the fixes speed up")
++                        moving = true
++                        listen()
++                    }
++                }
++            }
++        }
++        if (sensors.requestTriggerSensor(listener, sensor)) motion = listener
++    }
++
++    private fun disarmMotion() {
++        val listener = motion ?: return
++        motion = null
++        getSystemService(SensorManager::class.java)?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)?.let {
++            getSystemService(SensorManager::class.java)?.cancelTriggerSensor(listener, it)
++        }
++    }
++
++    /** A network that comes back sends at once what waits, rather than at the next retry. */
++    private fun watchNetwork() {
++        if (network != null) return
++        val connectivity = getSystemService(ConnectivityManager::class.java) ?: return
++        val callback = object : ConnectivityManager.NetworkCallback() {
++            override fun onAvailable(net: Network) {
++                main.post {
++                    for (share in LocationShare.sent()) {
++                        scheduled.remove(share.key)?.let { main.removeCallbacks(it) }
++                        flush(share.key)
++                    }
++                }
++            }
++        }
++        try {
++            connectivity.registerDefaultNetworkCallback(callback)
++            network = callback
++        } catch (err: Exception) {
++            Log.i(LocationShare.TAG, "The network is not watched: ${err.message}")
++        }
++    }
++
++    /** The battery level now, a whole percent; null when the phone does not say. */
++    private fun battery(): Int? {
++        val level = getSystemService(BatteryManager::class.java)?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: return null
++        return level.takeIf { it in 0..100 }
+     }
+ 
+     override fun onLocationChanged(location: Location) {
+         val before = last
+         last = location
+-        val nowMoving = LocationRules.moving(
++        val now = System.currentTimeMillis()
++        val movedNow = LocationRules.moving(
+             if (location.hasSpeed()) location.speed.toDouble() else null,
+             before?.let { LocationRules.metres(it.latitude, it.longitude, location.latitude, location.longitude) }
+         )
++        if (movedNow) movedAt = now
++        val nowMoving = movedNow || !LocationRules.still(movedAt, now)
+         if (nowMoving != moving) {
+             moving = nowMoving
+             listen()
+@@ -654,7 +1011,13 @@ class LocationShareService : Service(), LocationListener {
+         if (location.hasAccuracy()) fix.put("accuracy", location.accuracy.toDouble())
+         if (location.hasBearing()) fix.put("heading", location.bearing.toDouble())
+         if (location.hasSpeed()) fix.put("speed", location.speed.toDouble())
+-        for (share in LocationShare.sent()) report(share, fix.toString())
++        battery()?.let { fix.put("battery", it) }
++        val text = fix.toString()
++        for (share in LocationShare.sent()) {
++            LocationQueue.add(this, share.key, location.time, text)
++            flush(share.key)
++        }
++        post(LocationShare.sent())
+     }
+ 
+     @Deprecated("Android's own, before API 29")
+@@ -671,37 +1034,43 @@ class LocationShareService : Service(), LocationListener {
+     }
+ 
+     /**
+-     * A fix (empty: a point that waited) of `share` to Rust on the location thread, what it came to read here. While a
+-     * report of the share is under way the newest fix waits ([LocationRules.queueFix]), so reports never pile up.
++     * What waits for `key`'s share sent to Rust on the location thread: the oldest fixes as one batch, or the oldest
++     * alone to a server with no batch transition; what the server took is let go, and the next send set for when the
++     * interval or the server's wait is over. One report a share under way at most.
+      */
+-    private fun report(share: LocationShare.Sent, fix: String) {
+-        val key = share.key
+-        if (key in inFlight) {
+-            LocationRules.queueFix(queued, key, fix)
+-            return
+-        }
++    private fun flush(key: String) {
++        if (key in inFlight || key in scheduled) return
++        val share = LocationShare.current(key) ?: return
++        val kept = LocationQueue.peek(this, key, if (key in single) 1 else BATCH)
++        if (kept.isEmpty()) return
++        val payload = if (key in single) kept[0].json else "[" + kept.joinToString(",") { it.json } + "]"
+         inFlight.add(key)
+         val dir = Native.dataDir(this)
+         val app = applicationContext
+         LocationShare.work {
+             Native.ensure(app)
+             val outcome = try {
+-                JSONObject(Native.reportLocation(dir, share.account, share.shareId, fix) ?: "{}")
++                JSONObject(Native.reportLocation(dir, share.account, share.shareId, payload) ?: "{}")
+             } catch (err: Exception) {
+                 JSONObject()
+             }
+             main.post {
+                 inFlight.remove(key)
+                 // the share as it is now (its end may have changed), or none once it is no longer sent
+-                LocationShare.current(key)?.let { took(it, outcome) }
+-                queued.remove(key)?.let { next -> LocationShare.current(key)?.let { report(it, next) } }
++                LocationShare.current(key)?.let { took(it, outcome, kept.first().time) }
+             }
+         }
+     }
+ 
+-    private fun took(share: LocationShare.Sent, outcome: JSONObject) {
++    private fun took(share: LocationShare.Sent, outcome: JSONObject, first: Long) {
++        val key = share.key
+         val state = outcome.optString("state")
+-        val reason = LocationRules.stopReason(share.thruMs, System.currentTimeMillis(), true, true, state, outcome.optString("reason"))
++        val thru = outcome.optLong("thruDate", 0L)
++        if (thru > 0) LocationShare.moved(key, thru)
++        val now = LocationShare.current(key) ?: share
++        val reason = LocationRules.stopReason(
++            if (now.ongoing) Long.MAX_VALUE else now.thruMs, System.currentTimeMillis(), true, true, state, outcome.optString("reason")
++        )
+         if (reason == "audienceChanged") {
+             // the audience grew after the person's Send: not sent until they confirm it in the app
+             Log.i(LocationShare.TAG, "Share ${share.shareId}'s audience grew: paused until the person confirms it")
+@@ -711,23 +1080,44 @@ class LocationShareService : Service(), LocationListener {
+         }
+         if (reason != null) {
+             Log.i(LocationShare.TAG, "Share ${share.shareId} is no longer sent from here: $reason")
+-            if (LocationShare.remove(share.key)) changedHere()
++            if (LocationShare.remove(key)) changedHere()
+             return
+         }
+-        // a point waits (the interval, a 429, no network): sent again when the wait is over, once a share
+-        if (state == "waiting" && waiting.add(share.key)) {
+-            val key = share.key
+-            main.postDelayed({
+-                waiting.remove(key)
+-                LocationShare.current(key)?.let { report(it, "") }
+-            }, outcome.optLong("waitMs", 5_000L).coerceIn(0L, 3_600_000L))
++        when (state) {
++            // a batch: let go up to the time the server took
++            "sent" -> if (outcome.has("through")) LocationQueue.taken(this, key, outcome.optLong("through")) else LocationQueue.taken(this, key, first)
++            // one at a time: the one sent, or passed over (stale, refused), is let go
++            "dropped" -> LocationQueue.taken(this, key, first)
++            "unsupported" -> {
++                Log.i(LocationShare.TAG, "Share ${share.shareId}'s server takes no batch: one position at a time")
++                single.add(key)
++                flush(key)
++                return
++            }
++        }
++        val left = LocationQueue.count(this, key)
++        post(LocationShare.sent())
++        if (left == 0) return
++        // what is left goes when the wait is over: the server's, or the share's interval
++        val wait = if (state == "waiting") outcome.optLong("waitMs", 5_000L) else share.intervalMs
++        later(key, wait.coerceIn(0L, 3_600_000L))
++    }
++
++    private fun later(key: String, waitMs: Long) {
++        scheduled.remove(key)?.let { main.removeCallbacks(it) }
++        val run = Runnable {
++            scheduled.remove(key)
++            flush(key)
+         }
++        scheduled[key] = run
++        main.postDelayed(run, waitMs)
+     }
+ 
+     /**
+-     * Each share at its end; every share once the permission is gone; and the notification: with notifications off
+-     * (Android 13+ lets the person turn them off during a share) every share is stopped on its server, since none is
+-     * sent without it showing; else it is posted again, so a dismissed one comes back.
++     * Each share at its end (not an ongoing one: its server moves its end); every share once the permission is gone;
++     * and the notification: with notifications off (Android 13+ lets the person turn them off during a share) every
++     * share is stopped on its server, since none is sent without it showing; else it is posted again, so a dismissed
++     * one comes back. Still or moving again, by the time since the phone last moved.
+      */
+     private fun checkShares() {
+         val now = System.currentTimeMillis()
+@@ -739,8 +1129,8 @@ class LocationShareService : Service(), LocationListener {
+         }
+         var gone = false
+         for (share in LocationShare.sent()) {
+-            val reason = LocationRules.stopReason(share.thruMs, now, true, true, null, null) ?: continue
+-            Log.i(LocationShare.TAG, "Share ${share.shareId} is no longer sent from here: $reason")
++            if (!LocationRules.endsHere(share.ongoing, share.thruMs, now)) continue
++            Log.i(LocationShare.TAG, "Share ${share.shareId} is no longer sent from here: ended")
+             gone = LocationShare.remove(share.key) || gone
+         }
+         if (LocationRules.notificationCheck(LocationShare.notificationsShown(this)) == "stop") {
+@@ -749,6 +1139,10 @@ class LocationShareService : Service(), LocationListener {
+             end()
+             return
+         }
++        if (moving && LocationRules.still(movedAt, now)) {
++            moving = false
++            listen()
++        }
+         if (gone) changedHere() else post(LocationShare.sent())
+     }
+ 
+@@ -770,16 +1164,22 @@ class LocationShareService : Service(), LocationListener {
+         listen()
+     }
+ 
+-    private fun end() {
++    private fun release() {
+         main.removeCallbacksAndMessages(null)
+         try {
+             manager?.removeUpdates(this)
+         } catch (_: Exception) {
+         }
++        disarmMotion()
++        network?.let { callback -> runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(callback) } }
++        network = null
++    }
++
++    private fun end() {
++        release()
+         asked = null
+         inFlight.clear()
+-        queued.clear()
+-        waiting.clear()
++        scheduled.clear()
+         stopForeground(STOP_FOREGROUND_REMOVE)
+         inForeground = false
+         stopSelf()
+@@ -787,12 +1187,20 @@ class LocationShareService : Service(), LocationListener {
+     }
+ 
+     override fun onDestroy() {
+-        main.removeCallbacksAndMessages(null)
+-        try {
+-            manager?.removeUpdates(this)
+-        } catch (_: Exception) {
+-        }
++        release()
+         getSystemService(NotificationManager::class.java)?.cancel(LocationShare.NOTIFICATION_ID)
+         super.onDestroy()
+     }
+ }
++
++/**
++ * A phone restart, or an update of the app (which ends its process): the shares the person had on are sent again
++ * ([LocationShare.booted]), or wait for the next app open with a notice that says why.
++ */
++class LocationBoot : android.content.BroadcastReceiver() {
++    override fun onReceive(context: Context, intent: Intent) {
++        if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
++        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED && LocationShare.sent().isNotEmpty()) return
++        LocationShare.booted(context)
++    }
++}
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
-index ec01f2a7f..566ebe8bb 100644
+index ec01f2a7f..2bacbe87f 100644
 --- a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
 +++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/MainActivity.kt
-@@ -325,6 +325,19 @@ class MainActivity : TauriActivity() {
+@@ -202,6 +202,8 @@ class MainActivity : TauriActivity() {
+     // that grew after the person's Send is asked again here
+     LocationShare.foreground = true
+     LocationShare.confirmPaused(this)
++    // a share a phone restart could not resume (no "Allow all the time"): said once, with Resume
++    LocationShare.appOpened(this)
+     // the screen off at the ear follows the app coming to the front
+     CallAudio.changed(null)
+     // the contacts allowed in Android's settings while the app was away: the page names its phone rooms again
+@@ -325,6 +327,19 @@ class MainActivity : TauriActivity() {
        }
      }
      onBackPressedDispatcher.addCallback(this, callback)
@@ -1644,6 +3124,97 @@ index ec01f2a7f..566ebe8bb 100644
    }
  
    /** A server page's media plays in the background ([MediaPlayback]): the webview is not paused with the activity. */
+diff --git a/crates/moqui-mobile/gen/android/app/src/main/res/values/strings.xml b/crates/moqui-mobile/gen/android/app/src/main/res/values/strings.xml
+index 47df59179..fdeab7759 100644
+--- a/crates/moqui-mobile/gen/android/app/src/main/res/values/strings.xml
++++ b/crates/moqui-mobile/gen/android/app/src/main/res/values/strings.xml
+@@ -103,6 +103,17 @@
+     <string name="location_confirm_text">Send your location from this phone to %1$s until %2$s? It goes on while the app is in the background, with a notification and Stop.</string>
+     <string name="location_confirm_text_approximate">Send about where you are (to within about 1 km) from this phone to %1$s until %2$s? It goes on while the app is in the background, with a notification and Stop.</string>
+     <string name="location_confirm_whom_default">the people you chose</string>
++    <string name="location_until_stopped">you stop it</string>
++    <string name="location_background_title">Keep sharing after a restart?</string>
++    <string name="location_background_text">If the phone restarts, %1$s can start sharing again by itself only with location set to Allow all the time. Android opens the setting next: choose Allow all the time. Without it, you resume sharing when you next open the app.</string>
++    <string name="location_battery_title">Keep sharing when the phone saves battery?</string>
++    <string name="location_battery_text">Battery saving can stop %1$s in the background, and then your location is not sent. Android asks next: choose Allow. Some phones also have their own battery setting: open Settings, Apps, %1$s, Battery, and choose Unrestricted. Sharing uses little battery: positions come every few minutes while the phone is still.</string>
++    <string name="location_restart_resumed_title">Location sharing resumed</string>
++    <string name="location_restart_resumed_text">The phone restarted. Your location is shared again, as before.</string>
++    <string name="location_restart_paused_title">Location sharing is paused</string>
++    <string name="location_restart_paused_text">The phone restarted, and nobody sees your location now. Open the app to resume sharing.</string>
++    <string name="location_restart_notice">The phone restarted, so your location was not sent since then. Resume sharing now? To resume by itself after a restart, set location to Allow all the time in the app\'s settings.</string>
++    <string name="location_resume">Resume</string>
+     <string name="location_paused_title">Who sees your location changed</string>
+     <string name="location_paused_text">People were added to a location share since you said Send, so this phone stopped sending it. Open the app to confirm who sees it now.</string>
+     <string name="location_stop_unconfirmed_title">Your server was not told the share stopped</string>
+diff --git a/crates/moqui-mobile/gen/android/app/src/test/java/org/moqui/mobile/LocationRulesTest.kt b/crates/moqui-mobile/gen/android/app/src/test/java/org/moqui/mobile/LocationRulesTest.kt
+index 28a17996e..06c6617b2 100644
+--- a/crates/moqui-mobile/gen/android/app/src/test/java/org/moqui/mobile/LocationRulesTest.kt
++++ b/crates/moqui-mobile/gen/android/app/src/test/java/org/moqui/mobile/LocationRulesTest.kt
+@@ -15,8 +15,8 @@ class LocationRulesTest {
+         assertEquals(LocationRules.MOVING_MS, LocationRules.intervalMs(false, 5_000L, true))
+         assertEquals(LocationRules.STILL_MS, LocationRules.intervalMs(false, 5_000L, false))
+         // never under the share's own interval (a server whose min-interval-seconds is longer)
+-        assertEquals(10_000L, LocationRules.intervalMs(false, 10_000L, true))
+-        assertEquals(45_000L, LocationRules.intervalMs(false, 45_000L, false))
++        assertEquals(20_000L, LocationRules.intervalMs(false, 20_000L, true))
++        assertEquals(400_000L, LocationRules.intervalMs(false, 400_000L, false))
+     }
+ 
+     @Test
+@@ -24,8 +24,8 @@ class LocationRulesTest {
+         assertEquals(60_000L, LocationRules.intervalMs(true, 60_000L, true))
+         assertEquals(60_000L, LocationRules.intervalMs(true, 60_000L, false))
+         // the shortest of the shares sent: an exact one with an approximate one
+-        assertEquals(5_000L, LocationRules.serviceIntervalMs(listOf(true to 60_000L, false to 5_000L), true))
+-        assertEquals(30_000L, LocationRules.serviceIntervalMs(listOf(true to 60_000L, false to 5_000L), false))
++        assertEquals(LocationRules.MOVING_MS, LocationRules.serviceIntervalMs(listOf(true to 60_000L, false to 5_000L), true))
++        assertEquals(60_000L, LocationRules.serviceIntervalMs(listOf(true to 60_000L, false to 5_000L), false))
+         assertEquals(LocationRules.STILL_MS, LocationRules.serviceIntervalMs(emptyList(), true))
+     }
+ 
+@@ -95,6 +95,10 @@ class LocationRulesTest {
+         assertEquals(emptyList<String>(), LocationRules.permissionsToAsk(true, true, true, false))
+         assertEquals("high", LocationRules.quality(true))
+         assertEquals("balanced", LocationRules.quality(false))
++        // still: balanced only when the motion sensor can wake the fixes; without it, the share's own accuracy
++        assertEquals("balanced", LocationRules.stillQuality(true, true))
++        assertEquals("high", LocationRules.stillQuality(true, false))
++        assertEquals("balanced", LocationRules.stillQuality(false, false))
+     }
+ 
+     @Test
+@@ -201,4 +205,31 @@ class LocationRulesTest {
+         val next = LocationRules.untilFallback(tomorrow, now, utc)
+         assertTrue(next, next.endsWith("09:05") && next.length > 5)
+     }
++
++    @Test
++    fun aQueueKeepsAWeekAndAtMostItsMaximumTheOldestGoingFirst() {
++        val day = 24 * 3_600_000L
++        val now = 30 * day
++        // within a week and the maximum: nothing goes
++        assertEquals(0, LocationRules.queueDrop(3, now - day, now) { now - day + it })
++        // past the maximum: the excess goes
++        assertEquals(5, LocationRules.queueDrop(LocationRules.QUEUE_MAX + 5, now - day, now) { now - day + it })
++        // older than a week: those go, never the newest
++        val times = longArrayOf(now - 9 * day, now - 8 * day, now - day, now)
++        assertEquals(2, LocationRules.queueDrop(times.size, times[0], now) { times[it] })
++        val old = longArrayOf(now - 9 * day, now - 8 * day)
++        assertEquals(1, LocationRules.queueDrop(old.size, old[0], now) { old[it] })
++    }
++
++    @Test
++    fun theFixesSlowDownOnlyAfterTwoStillMinutesAndAnOngoingShareHasNoEndHere() {
++        assertFalse(LocationRules.still(0L, LocationRules.STILL_AFTER_MS - 1))
++        assertTrue(LocationRules.still(0L, LocationRules.STILL_AFTER_MS))
++        assertTrue(LocationRules.endsHere(false, 1_000L, 1_000L))
++        assertFalse(LocationRules.endsHere(false, 1_000L, 999L))
++        assertFalse(LocationRules.endsHere(true, 1_000L, 5_000L))
++        assertNull(LocationRules.waitingText(0))
++        assertEquals("1 position waiting to send", LocationRules.waitingText(1))
++        assertEquals("12 positions waiting to send", LocationRules.waitingText(12))
++    }
+ }
 diff --git a/crates/moqui-mobile/src/bridge.js b/crates/moqui-mobile/src/bridge.js
 index 715de9c4f..1fa80c021 100644
 --- a/crates/moqui-mobile/src/bridge.js
@@ -1678,37 +3249,6 @@ index 715de9c4f..1fa80c021 100644
              storageScope: String(page.storageScope || ""),
              openInShell: (path) => ask("open_in_shell", { path: String(path || "") }),
              openExternal: (url) => ask("open_external", { url: String(url || "") }),
-diff --git a/scripts/moq/desktop.sh b/scripts/moq/desktop.sh
-index be94e9d1a..618d3a228 100644
---- a/scripts/moq/desktop.sh
-+++ b/scripts/moq/desktop.sh
-@@ -366,6 +366,13 @@ task_android() {
-     case $command in dev | build) android_wry_patched "$app" ;; esac
-     # The shell the app embeds (its frontendDist), from the same files as the desktop's.
-     [ "$command" = init ] || stage_client_shell "$ROOT/target/mobile-shell"
-+    # Standalone apps can go directly to their stored document. Load the account UI on demand.
-+    if [ "$command" != init ] && [ -n "${MOQUI_SAVED_PAGES:-}" ]; then
-+        local entry="$ROOT/target/mobile-shell/shell/index.html"
-+        sed -e '/<script src="\/libs\/vue\//i\    <template id="account-scripts">' \
-+            -e '/<\/body>/i\    </template><script src="/shell/js/launch.js"></script>' \
-+            "$entry" > "$entry.tmp" && mv "$entry.tmp" "$entry" || die "could not stage standalone launch"
-+    fi
-     # Optional trusted assets for a branded Android entry page, kept out of the shared shell.
-     if [ "$command" != init ] && [ -n "${MOQUI_ANDROID_SHELL:-}" ]; then
-         [ -f "$MOQUI_ANDROID_SHELL/index.html" ] || die "MOQUI_ANDROID_SHELL needs an index.html"
---- a/crates/moqui-mobile/gen/android/app/proguard-rules.pro
-+++ b/crates/moqui-mobile/gen/android/app/proguard-rules.pro
-@@ -115,3 +115,10 @@
-     public <init>(android.content.Context, androidx.work.WorkerParameters);
-     public static void start(android.content.Context);
- }
-+
-+# The native runtime looks up this method by name and descriptor at startup.
-+# Keep it even when the generated Tauri rules are absent from the build stage.
-+-keep class org.moqui.mobile.TauriActivity {
-+    public app.tauri.plugin.PluginManager getPluginManager();
-+}
-+-keepnames class app.tauri.plugin.PluginManager
 diff --git a/crates/moqui-mobile/src/commands.rs b/crates/moqui-mobile/src/commands.rs
 index 4b1b627af..559864e8e 100644
 --- a/crates/moqui-mobile/src/commands.rs
@@ -1765,30 +3305,786 @@ index 962465835..a56c2685e 100644
 +    assert!(!super::is_dem_path("/Copernicus_DSM_COG_10_N45_00_E010_00_DEM/Copernicus_DSM_COG_10_N45_00_E010_00_DEM.tif/x"));
 +    assert!(!super::is_dem_path("/a/b.tif"));
 +}
-diff --git a/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml b/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
-index d099592ee..1aefe8ae1 100644
---- a/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
-+++ b/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
-@@ -9,6 +9,9 @@
-     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
-     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
-     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
-+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
-     <!-- A call keeps its microphone and camera when the app is left (CallService, plans/archive/Comms-Messaging.md §8.2). -->
-     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-@@ -137,6 +140,12 @@
-         android:label="${appLabel}"
-         android:theme="@style/Theme.moqui_mobile"
-         android:usesCleartextTraffic="${usesCleartextTraffic}">
-+        <service android:name="org.moqui.models.ModelJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
-+        <service android:name="org.moqui.mobile.MapTransfer" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync" />
-+        <service android:name="org.moqui.mobile.MapGuide" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="location" />
-+        <receiver android:name="org.moqui.mobile.MapBoot" android:exported="false">
-+            <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED" /></intent-filter>
-+        </receiver>
-         <!-- The WebView sends Google no metrics of this app, even on a phone whose owner allows usage reports
-             (SEC-CLI-123). -->
-         <meta-data
+diff --git a/crates/moqui-mobile/src/location.rs b/crates/moqui-mobile/src/location.rs
+index 46babcbf6..9a9c84035 100644
+--- a/crates/moqui-mobile/src/location.rs
++++ b/crates/moqui-mobile/src/location.rs
+@@ -27,7 +27,9 @@ use std::collections::HashMap;
+ use std::sync::Mutex;
+ 
+ use moqui_client::account::Account;
+-use moqui_client::location::{Fix, Next, Outcome, Reporter, Stopped, REPORT_PATH, STOP_PATH};
++use moqui_client::location::{
++    BatchOutcome, Fix, Next, Outcome, Reporter, Stopped, REPORT_BATCH_PATH, REPORT_PATH, STOP_PATH,
++};
+ use serde_json::Value;
+ 
+ use crate::calls::Poster;
+@@ -56,6 +58,9 @@ pub(crate) struct ShareAsk {
+     /// The audience version the person confirms with these words (`get#AppShare`), sent with each report: the server
+     /// refuses another (409 `AUDIENCE_CHANGED`) before it writes or pushes anything.
+     pub(crate) audience_version: i64,
++    /// Whether it runs until its owner stops it (`location@allow-ongoing`): its end moves forward on the server, so the
++    /// phone keeps sending past the end it was given until a report says it ended.
++    pub(crate) ongoing: bool,
+ }
+ 
+ /// Why a share was not read from its server for the app's confirmation.
+@@ -109,6 +114,7 @@ impl ShareAsk {
+             "audience": self.audience,
+             "untilText": self.until_text,
+             "audienceVersion": self.audience_version,
++            "ongoing": self.ongoing,
+         })
+         .to_string()
+     }
+@@ -162,9 +168,12 @@ pub(crate) fn report_location(
+     key_now: &dyn Fn() -> Option<String>,
+     now_ms: i64,
+ ) -> String {
+-    let fix = fix_json
+-        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+-        .and_then(|json| Fix::from_json(&json));
++    let parsed = fix_json.and_then(|text| serde_json::from_str::<Value>(text).ok());
++    if let Some(Value::Array(list)) = &parsed {
++        let fixes: Vec<Fix> = list.iter().filter_map(Fix::from_json).collect();
++        return report_batch(account, share_id, &fixes, signed_in, poster, key_now, now_ms);
++    }
++    let fix = parsed.and_then(|json| Fix::from_json(&json));
+     let entry = (account.to_string(), share_id.to_string());
+     let next = with_reporters(|reporters| {
+         let Some(reporter) = reporters.get_mut(&entry) else {
+@@ -211,7 +220,68 @@ pub(crate) fn report_location(
+         );
+         with_reporters(|reporters| reporters.remove(&entry));
+     }
+-    outcome.to_json().to_string()
++    with_end(&entry, outcome.to_json())
++}
++
++/// The outcome with the share's end as its server last answered it (`thruDate`), which an ongoing share's report moves
++/// forward: the native service keeps sending until then.
++fn with_end(entry: &(String, String), mut json: Value) -> String {
++    if let Some(thru) = with_reporters(|reporters| reporters.get(entry).and_then(Reporter::thru_ms)) {
++        json["thruDate"] = Value::from(thru);
++    }
++    json.to_string()
++}
++
++/// [`report_location`] for a list of fixes (the ones the native service kept, the oldest first): one batch to the
++/// account's server ([`REPORT_BATCH_PATH`]), posted with no lock held. Its [`BatchOutcome`] as JSON, with the share's end.
++fn report_batch(
++    account: &str,
++    share_id: &str,
++    fixes: &[Fix],
++    signed_in: Option<(&Account, &str)>,
++    poster: &dyn Poster,
++    key_now: &dyn Fn() -> Option<String>,
++    now_ms: i64,
++) -> String {
++    let entry = (account.to_string(), share_id.to_string());
++    let form = with_reporters(|reporters| {
++        let Some(reporter) = reporters.get_mut(&entry) else {
++            return Err(BatchOutcome::Stopped(Stopped::SignedOut));
++        };
++        if signed_in.is_none() {
++            reporter.stop(Stopped::SignedOut);
++            return Err(BatchOutcome::Stopped(Stopped::SignedOut));
++        }
++        reporter.batch(fixes, now_ms)
++    });
++    let outcome = match (form, signed_in) {
++        (Err(outcome), _) => outcome,
++        (Ok(form), Some((server, key))) => {
++            let fields: Vec<(&str, &str)> = form
++                .iter()
++                .map(|(name, value)| (name.as_str(), value.as_str()))
++                .collect();
++            let answer = poster.post(server, key, REPORT_BATCH_PATH, &fields);
++            if let Err(err) = &answer {
++                // the share and the failure only: never a position
++                log::info!("Location: a batch of share {share_id} did not reach {account}: {err}");
++            }
++            let key_changed = key_now().is_some_and(|now| now != key);
++            with_reporters(|reporters| match reporters.get_mut(&entry) {
++                Some(reporter) => reporter.answered_batch(answer, now_ms, key_changed),
++                None => BatchOutcome::Stopped(Stopped::SignedOut),
++            })
++        }
++        (Ok(_), None) => BatchOutcome::Stopped(Stopped::SignedOut),
++    };
++    if let BatchOutcome::Stopped(why) = outcome {
++        log::info!(
++            "Location: share {share_id} of {account} is no longer sent from here ({})",
++            why.as_str()
++        );
++        with_reporters(|reporters| reporters.remove(&entry));
++    }
++    with_end(&entry, outcome.to_json())
+ }
+ 
+ /// What a stop on the server came to ([`stop_share`]).
+@@ -371,6 +441,7 @@ pub(crate) fn read_share(
+             .to_string(),
+         until_text: share.get("untilText").and_then(Value::as_str).unwrap_or("").to_string(),
+         audience_version,
++        ongoing: share.get("ongoing").and_then(Value::as_bool) == Some(true),
+     }
+     .checked(now_ms)
+     .map_err(ReadRefused::Gone)
+diff --git a/crates/moqui-mobile/src/location_tests.rs b/crates/moqui-mobile/src/location_tests.rs
+index e257be09a..14d0a1429 100644
+--- a/crates/moqui-mobile/src/location_tests.rs
++++ b/crates/moqui-mobile/src/location_tests.rs
+@@ -416,3 +416,29 @@ fn each_report_carries_the_confirmed_audience_version_and_a_changed_audience_pau
+     assert_eq!(state(&report(40.3, 13_000))["state"], "sent");
+     assert_eq!(posts.field(2, "audienceVersion").as_deref(), Some("3"));
+ }
++
++/// A list of fixes (the ones the native service kept with no network) goes as one batch to the batch transition, the
++/// outcome names how far the server took them and the share's end; an older server without the transition says so.
++#[test]
++fn a_list_of_kept_fixes_goes_as_one_batch_with_the_shares_end() {
++    let ann = account("location-test-batch");
++    let posts = Posts::answering(vec![
++        (200, json!({ "statusCode": 200, "taken": 2, "throughDate": 2_000, "thruDate": 90_000_000 })),
++        (404, Value::Null),
++    ]);
++    begin(&ann.id, "300", 5_000, 1);
++    let signed_in = Some((&ann, "device-key"));
++    let list = format!("[{},{}]", fix(40.1, 1_000), fix(40.2, 2_000));
++    let sent = state(&report_location(&ann.id, "300", Some(&list), signed_in, &posts, &same_key, 10_000));
++    assert_eq!(sent["state"], "sent");
++    assert_eq!(sent["through"], 2_000);
++    assert_eq!(sent["taken"], 2);
++    assert_eq!(sent["thruDate"], 90_000_000);
++    assert_eq!(posts.made.borrow()[0].0, REPORT_BATCH_PATH);
++    let positions: Value = serde_json::from_str(&posts.field(0, "positions").unwrap()).unwrap();
++    assert_eq!(positions.as_array().unwrap().len(), 2);
++    let older = state(&report_location(&ann.id, "300", Some(&list), signed_in, &posts, &same_key, 20_000));
++    assert_eq!(older["state"], "unsupported");
++    // still sent from here: a single report goes on
++    assert_eq!(sending(&ann.id), vec!["300".to_string()]);
++}
+diff --git a/docs/tools/Maps.md b/docs/tools/Maps.md
+index 6326786b4..838794693 100644
+--- a/docs/tools/Maps.md
++++ b/docs/tools/Maps.md
+@@ -1180,7 +1180,24 @@ accepted invite:
+   the share keeps a trail, and goes out on the share's topic to the audience's current users only (and to its XMPP
+   contacts, [Over XMPP](#over-xmpp)), never saved as a notification or pushed to a phone. The stored and answered
+   `observedDate` of an approximate share is rounded down to the minute; the push itself goes out when the report comes,
+-  so its arrival tells the time.
++  so its arrival tells the time. A report may carry the device's `batteryLevel` (a whole percent, 0 to 100, else 400
++  `BAD_BATTERY`), kept with the latest position and the trail point and shown to the audience with them.
++- **Batches.** A device that had no network sends what it kept in one batch: `report#Positions` (the
++  `reportClientLocations` transition) with `positions`, a JSON list of 1 to 500 `{latitude, longitude, accuracy,
++  heading, speed, batteryLevel, observedDate}` (epoch milliseconds, required). The share, device and audience checks
++  are the report's; the batch counts as one report for the interval. Each position is checked alone and taken in the
++  order of its time: one not later than the newest taken is a duplicate, so a batch sent again after a lost answer is
++  taken once; a bad one is dropped and the rest are taken. Each taken goes on a kept trail, and the newest becomes the
++  latest position and is pushed once. The answer gives `taken`, `duplicates`, `dropped` and `throughDate`, the newest
++  time the batch held, up to which the device lets go of what it kept.
++- **The Android app.** Its service keeps every fix first (`LocationQueue.kt`: AES-GCM with a data key sealed by the
++  Android Keystore, at most 100,000 fixes or 7 days a share) and sends what waits in batches, or one at a time to a
++  server without `reportClientLocations`, at once when a network comes back. Fixes come every 10 s while the phone
++  moves and every 5 min at balanced accuracy once it was still for 2 min; the significant motion sensor speeds them up
++  again. An ongoing share is not ended by the phone at its end: the server moves it. The shares sent are kept in the
++  app's preferences: a phone restart or an app update sends them again with "Allow all the time" (with a notice), or
++  else the next app open asks to resume them. After a share starts, the app asks for "Allow all the time" and to be left
++  out of battery optimization, each with its reason.
+ 
+ ### Precision
+ 
+diff --git a/runtime/components/base/framework/data/MapsLocationData.xml b/runtime/components/base/framework/data/MapsLocationData.xml
+index 0dc223b49..7f3823936 100644
+--- a/runtime/components/base/framework/data/MapsLocationData.xml
++++ b/runtime/components/base/framework/data/MapsLocationData.xml
+@@ -73,7 +73,7 @@ along with this software (see the LICENSE.md file). If not, see
+         (ChatServices.get#RefusedUsers) are authorized as the caller. -->
+     <moqui.security.ArtifactGroup artifactGroupId="LocationShareServices" description="Shared live location: own shares and those shared with me"/>
+     <moqui.security.ArtifactGroupMember artifactGroupId="LocationShareServices" artifactTypeEnumId="AT_SERVICE" inheritAuthz="Y" nameIsPattern="Y"
+-            artifactName="org\.moqui\.maps\.LocationServices\.(create#Share|update#Share|stop#Share|revoke#Audience|report#Position|report#XmppPosition|get#XmppLastPositions|find#MyShares|find#SharedWithMe|get#Share|delete#Trail|get#ShellIndicator|get#AppShare)"/>
++            artifactName="org\.moqui\.maps\.LocationServices\.(create#Share|update#Share|stop#Share|revoke#Audience|report#Position|report#Positions|report#XmppPosition|get#XmppLastPositions|find#MyShares|find#SharedWithMe|get#Share|delete#Trail|get#ShellIndicator|get#AppShare)"/>
+     <moqui.security.ArtifactAuthz artifactAuthzId="LocationShareServicesALL" userGroupId="ALL_USERS" artifactGroupId="LocationShareServices"
+             authzTypeEnumId="AUTHZT_ALLOW" authzActionEnumId="AUTHZA_ALL"/>
+ </entity-facade-xml>
+diff --git a/runtime/components/base/framework/entity/MapLocationEntities.xml b/runtime/components/base/framework/entity/MapLocationEntities.xml
+index e03f2d1bd..a7ed3d795 100644
+--- a/runtime/components/base/framework/entity/MapLocationEntities.xml
++++ b/runtime/components/base/framework/entity/MapLocationEntities.xml
+@@ -184,6 +184,8 @@ along with this software (see the LICENSE.md file). If not, see
+             minute for an approximate share)</description></field>
+         <field name="receivedDate" type="date-time" ai-opt-out="true"><description>When this server took it, for
+             location@min-interval-seconds</description></field>
++        <field name="batteryLevel" type="number-integer"><description>The battery of the device that sent it, 0 to 100
++            percent, when the device gave one</description></field>
+         <field name="positionSource" type="text-short"><description>mesh: from its owner's mesh radio's advert
+             (report#MeshPosition), observedDate the advert's time; empty: from the device or page that sends the
+             share</description></field>
+@@ -217,6 +219,8 @@ along with this software (see the LICENSE.md file). If not, see
+         <field name="accuracy" type="number-float" ai-opt-out="true"/>
+         <field name="heading" type="number-float" ai-opt-out="true"/>
+         <field name="speed" type="number-float" ai-opt-out="true"/>
++        <field name="batteryLevel" type="number-integer"><description>The battery of the device that sent it, 0 to 100
++            percent, when the device gave one</description></field>
+         <field name="receivedDate" type="date-time" ai-opt-out="true"><description>When the server received it: a viewer reads the trail
+             from when the audience first reached them on, by this time, never the device's (plans/archive/Location-Sharing.md
+             §3.4)</description></field>
+diff --git a/runtime/components/base/framework/service/org/moqui/maps/LocationServices.xml b/runtime/components/base/framework/service/org/moqui/maps/LocationServices.xml
+index a26e38613..5f8e3c01c 100644
+--- a/runtime/components/base/framework/service/org/moqui/maps/LocationServices.xml
++++ b/runtime/components/base/framework/service/org/moqui/maps/LocationServices.xml
+@@ -188,6 +188,8 @@ along with this software (see the LICENSE.md file). If not, see
+             <parameter name="heading"/>
+             <parameter name="speed"/>
+             <parameter name="observedDate" type="Timestamp"/>
++            <parameter name="batteryLevel"><description>The device's battery, a whole percent from 0 to 100 (optional;
++                BAD_BATTERY out of range), kept with the position and shown to the audience</description></parameter>
+             <parameter name="audienceVersion"><description>The audience version the device's person confirmed: required for
+                 a share sent from a device, which refuses another or none with 409 AUDIENCE_CHANGED before anything is
+                 written or pushed</description></parameter>
+@@ -201,6 +203,38 @@ along with this software (see the LICENSE.md file). If not, see
+         <actions><script>ec.context.putAll(ec.resource.script('component://framework/service/org/moqui/maps/LocationShares.js').execute('report', context))</script></actions>
+     </service>
+ 
++    <service verb="report" noun="Positions" no-remember-parameters="true">
++        <description>The positions a device kept for an active share while it had no network, sent in one batch when the
++            network comes back: report#Position's checks of the share, the device and the audience version, and its
++            statusCode for them (404, 409 OTHER_DEVICE or AUDIENCE_CHANGED, 410). The batch counts as one report for
++            location@min-interval-seconds (429 RATE_LIMITED). positions is a JSON list of 1 to 500 objects {latitude,
++            longitude, accuracy, heading, speed, batteryLevel, observedDate (epoch milliseconds, required)}, else 400
++            BAD_BATCH. Each is checked as report#Position checks one and taken in the order of its time; one not later than
++            the newest the share took is a duplicate (the same batch sent again after a lost answer is taken once), one
++            out of range, before the share, ahead of the clock or with no time is dropped; neither stops the rest. Each
++            taken goes on the trail of a share that keeps one; the newest becomes its LocationLatest and is pushed once.
++            An approximate share's are rounded to its cells, each against the one before. A taken batch answers 200 with
++            taken, duplicates, dropped, throughDate (the newest time it held: the device lets go of every position up to
++            it) and thruDate, which an ongoing share's report moves forward as report#Position does.</description>
++        <in-parameters>
++            <parameter name="shareId" required="true"/>
++            <!-- plain text, read and checked by LocationShares.js, so that no conversion error repeats a position -->
++            <parameter name="positions"/>
++            <parameter name="audienceVersion"/>
++        </in-parameters>
++        <out-parameters>
++            <parameter name="statusCode" type="Integer"/>
++            <parameter name="reasonCode"/>
++            <parameter name="retryAfterSeconds" type="Integer"/>
++            <parameter name="taken" type="Integer"/>
++            <parameter name="duplicates" type="Integer"/>
++            <parameter name="dropped" type="Integer"/>
++            <parameter name="throughDate" type="Long"/>
++            <parameter name="thruDate" type="Long"/>
++        </out-parameters>
++        <actions><script>ec.context.putAll(ec.resource.script('component://framework/service/org/moqui/maps/LocationShares.js').execute('reportBatch', context))</script></actions>
++    </service>
++
+     <service verb="report" noun="XmppPosition" no-remember-parameters="true" allow-remote="false">
+         <description>A user location publish (XEP-0080) from the current user's own XMPP client, which the XMPP server
+             (moqui-xmpp session/geoloc.rs) calls with the fields it read and checked (plans/archive/Location-Sharing.md §3.6,
+diff --git a/runtime/components/base/framework/service/org/moqui/maps/LocationShares.js b/runtime/components/base/framework/service/org/moqui/maps/LocationShares.js
+index 00c673251..ceeb30184 100644
+--- a/runtime/components/base/framework/service/org/moqui/maps/LocationShares.js
++++ b/runtime/components/base/framework/service/org/moqui/maps/LocationShares.js
+@@ -930,11 +930,17 @@ function checkPosition(p, now, share) {
+     const speed = numberOf(p.speed)
+     if (speed != null && (!Number.isFinite(speed) || speed < 0 || speed > 1000))
+         return refuse("BAD_SPEED", "A speed is in metres a second", 400)
++    const battery = numberOf(p.batteryLevel)
++    if (battery != null && (!Number.isInteger(battery) || battery < 0 || battery > 100))
++        return refuse("BAD_BATTERY", "A battery level is a whole percent from 0 to 100", 400)
+     const observed = millis(p.observedDate) ?? now
+     // a device whose clock is ahead is told so, with no error, so that it can say why its positions are not taken
+     if (observed > now + FUTURE_SKEW_MILLIS) return {statusCode: 409, reasonCode: "CLOCK_AHEAD"}
+     if (observed < millis(share.fromDate)) return refuse("BEFORE_SHARE", "A position's time is after its share began", 400)
+-    return {position: {latitude, longitude, accuracy, heading: heading == null ? null : heading % 360, speed, observed}}
++    return {
++        position: {latitude, longitude, accuracy, heading: heading == null ? null : heading % 360, speed, observed},
++        batteryLevel: battery
++    }
+ }
+ 
+ const wrapLongitude = longitude => ((((longitude + 180) % 360) + 360) % 360) - 180
+@@ -1011,6 +1017,109 @@ function lastCellOf(share, now) {
+ 
+ /** report#Position: from the owner, for an active share, at most one a min-interval-seconds; rounded here when approximate. */
+ function report(p) {
++    const checked = reporting(p)
++    if (!checked.share) return checked
++    const {share, now} = checked
++    const latest = find(LATEST).condition("shareId", share.shareId).one()
++    const taken = takePosition(share, p, now, latest, () => lastCellOf(share, now) || latest)
++    if (!taken.position) return taken
++    keepPosition(share, taken, now, null)
++    moveEnd(share, now)
++    return {statusCode: 200, thruDate: millis(share.thruDate)}
++}
++
++/** The most positions report#Positions takes in one batch. */
++const BATCH_MAX = 500
++
++/**
++ * report#Positions: the positions a device kept while it had no network, sent in one batch, under report#Position's
++ * rules for the share and the device. The batch counts as one report for the rate (429). Each position is checked
++ * alone and taken in the order of its time: one not later than the newest the share took is a duplicate (a batch sent
++ * again after a lost answer), one that is not valid is dropped; neither refuses the rest. Each one taken goes on the
++ * share's trail when it keeps one; the newest becomes its LocationLatest and is pushed, once. Out: statusCode, taken,
++ * duplicates, dropped, throughDate (the newest time the batch held, taken or not: the device lets go of all up to it)
++ * and thruDate.
++ */
++function reportBatch(p) {
++    const checked = reporting(p)
++    if (!checked.share) return checked
++    const {share, now} = checked
++    let points = null
++    try {
++        points = JSON.parse(text(p.positions) || "null")
++    } catch (err) {
++        points = null
++    }
++    if (!Array.isArray(points) || !points.length || points.length > BATCH_MAX)
++        return refuse("BAD_BATCH", "A batch holds 1 to 500 positions", 400)
++    const latest = find(LATEST).condition("shareId", share.shareId).one()
++    const limited = rateLimit(share, now, latest)
++    if (limited) return limited
++    const timeOf = point => {
++        const ms = Number(point && point.observedDate)
++        return Number.isFinite(ms) && ms > 0 ? ms : null
++    }
++    const ordered = points
++        .map((point, index) => ({point: point && typeof point === "object" ? point : {}, index, at: timeOf(point)}))
++        .sort((a, b) => (a.at ?? 0) - (b.at ?? 0) || a.index - b.index)
++    const approximated = share.precisionEnumId === "LspApproximate"
++    let newest = latest && latest.observedDate != null ? millis(latest.observedDate) : null
++    let cell = approximated ? lastCellOf(share, now) || latest : null
++    let last = null
++    let taken = 0
++    let duplicates = 0
++    let dropped = 0
++    let through = null
++    for (const {point, at} of ordered) {
++        if (at != null) through = through == null ? at : Math.max(through, at)
++        if (at == null) {
++            dropped++
++            continue
++        }
++        // checked quietly: a refused position is counted, and its message never fails the batch
++        ec.message.pushErrors()
++        let one
++        try {
++            one = checkPosition(Object.assign({}, point, {observedDate: new Date(at)}), now, share)
++        } finally {
++            ec.message.clearErrors()
++            ec.message.popErrors()
++        }
++        if (!one.position) {
++            dropped++
++            continue
++        }
++        if (newest != null && (approximated ? one.position.observed < newest : one.position.observed <= newest)) {
++            duplicates++
++            continue
++        }
++        const position = approximated ? approximate(one.position, cell) : one.position
++        if (approximated) cell = {latitude: position.latitude, longitude: position.longitude}
++        const values = {
++            latitude: position.latitude,
++            longitude: position.longitude,
++            accuracy: position.accuracy,
++            heading: position.heading,
++            speed: position.speed,
++            batteryLevel: one.batteryLevel
++        }
++        last = {position, values, approximated}
++        newest = position.observed
++        taken++
++        if (share.keepTrail === "Y") keepTrailPoint(share, position, values, now)
++    }
++    if (last) {
++        keepPosition(share, last, now, null, true)
++        moveEnd(share, now)
++    }
++    return {statusCode: 200, taken, duplicates, dropped, throughDate: through, thruDate: millis(share.thruDate)}
++}
++
++/**
++ * The checks of a report before its position: the caller's own active share (its lock held), sent from this request's
++ * device, with the audience version that device's person confirmed. Out {share, now}, or the refusal.
++ */
++function reporting(p) {
+     const share = ownShare(p.shareId, true)
+     // received once the share's lock is held: an audience added before it commits is stamped before this report
+     const now = nowMillis()
+@@ -1030,13 +1139,7 @@ function report(p) {
+     // until the person confirms whom it reaches now; a browser page's share (no device) is not checked
+     if (share.userLoginKeyId && text(p.audienceVersion) !== String(Number(share.audienceVersion) || 0))
+         return {statusCode: 409, reasonCode: "AUDIENCE_CHANGED"}
+-
+-    const latest = find(LATEST).condition("shareId", share.shareId).one()
+-    const taken = takePosition(share, p, now, latest, () => lastCellOf(share, now) || latest)
+-    if (!taken.position) return taken
+-    keepPosition(share, taken, now, null)
+-    moveEnd(share, now)
+-    return {statusCode: 200, thruDate: millis(share.thruDate)}
++    return {share, now}
+ }
+ 
+ /**
+@@ -1061,7 +1164,7 @@ function moveEnd(share, now) {
+  * mesh radio (source "mesh"): its LocationLatest replaced, a trail point when the share keeps a trail, and pushed to the
+  * audience's current users and its XMPP contacts.
+  */
+-function keepPosition(share, taken, now, source) {
++function keepPosition(share, taken, now, source, trailKept) {
+     const {position, values, approximated} = taken
+     ec.entity
+         .makeValue(LATEST)
+@@ -1077,16 +1180,7 @@ function keepPosition(share, taken, now, source) {
+             )
+         )
+         .createOrUpdate()
+-    if (share.keepTrail === "Y")
+-        ec.entity
+-            .makeValue(TRAIL)
+-            .setAll(
+-                Object.assign(
+-                    {shareId: share.shareId, observedDate: new Date(position.observed), receivedDate: new Date(now)},
+-                    values
+-                )
+-            )
+-            .createOrUpdate()
++    if (share.keepTrail === "Y" && !trailKept) keepTrailPoint(share, position, values, now)
+     const reached = currentUserIds(share)
+     push(
+         share,
+@@ -1097,6 +1191,16 @@ function keepPosition(share, taken, now, source) {
+     pushXmppPosition(share, position)
+ }
+ 
++/** A trail point of a share that keeps a trail, by the time the device took it. */
++function keepTrailPoint(share, position, values, now) {
++    ec.entity
++        .makeValue(TRAIL)
++        .setAll(
++            Object.assign({shareId: share.shareId, observedDate: new Date(position.observed), receivedDate: new Date(now)}, values)
++        )
++        .createOrUpdate()
++}
++
+ /**
+  * report#MeshPosition (plans/archive/Chat-Mesh.md §4.11): the position the caller's own mesh radio advertised (a
+  * registered address of theirs, whose advert a server radio heard; the adapter calls this as the address's user), taken
+@@ -1160,15 +1264,13 @@ function meshReport(p) {
+ }
+ 
+ /**
+- * A report's position as a share takes it, against the latest one it holds (`latest`, LocationLatest or, for the
+- * owner's XMPP app, LocationXmppLatest): at most one a min-interval-seconds (429), its values checked, not older than the
+- * latest (STALE), and an approximate share's cell made from `cellBase()`'s last cell. Out {position, values,
+- * approximated} or the refusal.
++ * The rate of a share's reports: at most one a min-interval-seconds (approximate-interval-seconds for an approximate
++ * share) after the latest the server received. A 429 with its retryAfterSeconds, or null when one may be taken now.
+  */
+-function takePosition(share, p, now, latest, cellBase) {
+-    const approximated = share.precisionEnumId === "LspApproximate"
++function rateLimit(share, now, latest) {
+     const minimum = setting("min-interval-seconds", 5)
+     // an approximate share takes a position less often, so its cell changes tell less of a path
++    const approximated = share.precisionEnumId === "LspApproximate"
+     const intervalMillis = (approximated ? Math.max(minimum, setting("approximate-interval-seconds", 60)) : minimum) * 1000
+     const received = latest ? millis(latest.receivedDate) : null
+     if (received != null && now - received < intervalMillis)
+@@ -1177,6 +1279,19 @@ function takePosition(share, p, now, latest, cellBase) {
+             reasonCode: "RATE_LIMITED",
+             retryAfterSeconds: Math.max(1, Math.ceil((intervalMillis - (now - received)) / 1000))
+         }
++    return null
++}
++
++/**
++ * A report's position as a share takes it, against the latest one it holds (`latest`, LocationLatest or, for the
++ * owner's XMPP app, LocationXmppLatest): at most one a min-interval-seconds (429), its values checked, not older than the
++ * latest (STALE), and an approximate share's cell made from `cellBase()`'s last cell. Out {position, values,
++ * approximated} or the refusal.
++ */
++function takePosition(share, p, now, latest, cellBase) {
++    const approximated = share.precisionEnumId === "LspApproximate"
++    const limited = rateLimit(share, now, latest)
++    if (limited) return limited
+     const checked = checkPosition(p, now, share)
+     if (checked.reasonCode) return checked
+     // an approximate share's stored time is its minute, so a later fix of the same minute replaces that minute's
+@@ -1192,7 +1307,8 @@ function takePosition(share, p, now, latest, cellBase) {
+         longitude: position.longitude,
+         accuracy: position.accuracy,
+         heading: position.heading,
+-        speed: position.speed
++        speed: position.speed,
++        batteryLevel: checked.batteryLevel
+     }
+     return {position, values, approximated}
+ }
+@@ -1390,6 +1506,7 @@ function positionOf(row, now) {
+         accuracy: row.accuracy,
+         heading: row.heading,
+         speed: row.speed,
++        batteryLevel: row.batteryLevel == null ? null : Number(row.batteryLevel),
+         observedDate: observed,
+         ageSeconds: observed == null ? null : Math.max(0, Math.round((now - observed) / 1000)),
+         // "mesh": its owner's mesh radio's advert, as old as its age says (plans/archive/Chat-Mesh.md §4.11)
+@@ -2277,7 +2394,7 @@ function roomJoined(p) {
+     return {notifiedCount}
+ }
+ 
+-const operations = {create, update, stop, revoke, report, xmppReport, xmppLast, meshReport, findMine, findShared, get, deleteTrail, clean, indicator, appShare, deviceShares, status,
++const operations = {create, update, stop, revoke, report, reportBatch, xmppReport, xmppLast, meshReport, findMine, findShared, get, deleteTrail, clean, indicator, appShare, deviceShares, status,
+     chatAudience: revokeChatAudience, linkCheck, linkRead, shareRecord, recordShares, remind, roomLeft, roomJoined}
+ 
+ function execute(op, parameters) {
+diff --git a/runtime/components/base/framework/service/org/moqui/maps/MapConfig.js b/runtime/components/base/framework/service/org/moqui/maps/MapConfig.js
+index 4053d4aac..6e8a1813a 100644
+--- a/runtime/components/base/framework/service/org/moqui/maps/MapConfig.js
++++ b/runtime/components/base/framework/service/org/moqui/maps/MapConfig.js
+@@ -1215,7 +1215,8 @@ function livePosition(row) {
+         heading: row.heading == null ? null : Number(row.heading),
+         speed: row.speed == null ? null : Number(row.speed),
+         observedDate: row.observedDate == null ? null : Number(row.observedDate),
+-        ageSeconds: row.ageSeconds == null ? null : Number(row.ageSeconds)
++        ageSeconds: row.ageSeconds == null ? null : Number(row.ageSeconds),
++        batteryLevel: row.batteryLevel == null ? null : Number(row.batteryLevel)
+     }
+ }
+ // a share's kept trail as [longitude, latitude] pairs, its latest LIVE_TRAIL_POINTS in time order (get#Share's pages)
+diff --git a/runtime/components/base/framework/test/LocationBatch.spec.js b/runtime/components/base/framework/test/LocationBatch.spec.js
+new file mode 100644
+index 000000000..45c574f21
+--- /dev/null
++++ b/runtime/components/base/framework/test/LocationBatch.spec.js
+@@ -0,0 +1,163 @@
++// A batch of the positions a device kept with no network (report#Positions, LocationShares.js reportBatch), and the
++// battery level a report carries: the batch is taken in time order, the newest becomes the latest and is pushed once,
++// each goes on a kept trail, one not later than the newest taken is a duplicate (the same batch again is taken once),
++// a bad one is dropped without refusing the rest, the batch counts as one report for the rate, and a viewer reads the
++// battery level. The people come from test/data/LocationRoomAudienceTestData.xml. Its shares are stopped in cleanup, so
++// it runs again on --db existing.
++// Run: ./moq test framework --spec LocationBatch
++const S = "org.moqui.maps.LocationServices."
++const SAM = "LRA_SAM"
++const ANA = "LRA_ANA"
++const USERNAMES = {LRA_SAM: "lra.sam", LRA_ANA: "lra.ana"}
++const shared = {}
++
++function sys(run) {
++    const wasDisabled = ec.artifactExecution.disableAuthz()
++    try {
++        return run()
++    } finally {
++        if (!wasDisabled) ec.artifactExecution.enableAuthz()
++    }
++}
++// a call as the user, with authorization on: its results, and its errors as text
++function as(userId, verbNoun, parameters) {
++    ec.user.internalLoginUser(USERNAMES[userId])
++    ec.artifactExecution.enableAuthz()
++    let out = {}
++    let thrown = ""
++    try {
++        out = ec.service.sync().name(S + verbNoun).parameters(parameters || {}).call() || {}
++    } catch (err) {
++        thrown = String(err.message || err)
++    }
++    const errors = thrown + (ec.message.hasError() ? ec.message.errorsString : "")
++    ec.message.clearErrors()
++    return Object.assign({errors}, out)
++}
++const later = millis => {
++    shared.now += millis
++    ec.user.setEffectiveTime(shared.now)
++    return shared.now
++}
++const point = (seconds, latitude, batteryLevel) => ({
++    latitude,
++    longitude: -111.9,
++    accuracy: 5,
++    batteryLevel,
++    observedDate: shared.start + seconds * 1000
++})
++const batch = (shareId, points) => as(SAM, "report#Positions", {shareId, positions: JSON.stringify(points)})
++const capture = () => ec.factory.getTool("NotificationCapture")
++const positionsPushed = shareId =>
++    capture()
++        .getMessages("locationShare:" + shareId)
++        .map(row => (typeof row.message === "string" ? JSON.parse(row.message) : row.message))
++        .filter(row => row.event === "position")
++
++spec({
++    stepwise: true,
++    setupSpec() {
++        sys(() => ec.entity.makeDataLoader().location("component://framework/test/data/LocationRoomAudienceTestData.xml").load())
++        shared.now = Math.floor(Date.now() / 1000) * 1000
++        ec.user.setEffectiveTime(shared.now)
++        capture().enable()
++        capture().clear()
++        const made = as(SAM, "create#Share", {
++            audienceList: [{audienceTypeEnumId: "LsaUser", userId: ANA}],
++            thruDate: new Date(shared.now + 3600000),
++            keepTrail: true,
++            label: "Batch spec"
++        })
++        shared.shareId = made.shareId
++        shared.start = shared.now
++        later(600000)
++    },
++    cleanupSpec() {
++        capture().disable()
++        capture().clear()
++        for (const share of Array.from(as(SAM, "find#MyShares").shareList || [])) as(SAM, "stop#Share", {shareId: share.shareId})
++        ec.user.logoutUser()
++    }
++})
++
++feature("a batch out of order is taken in time order, kept on the trail, and only its newest is pushed", {
++    when() {
++        capture().clear()
++        shared.first = batch(shared.shareId, [point(30, 40.3, 81), point(10, 40.1, 83), point(20, 40.2, 82)])
++        shared.pushed = positionsPushed(shared.shareId)
++        shared.read = as(ANA, "get#Share", {shareId: shared.shareId})
++        // the viewer's live list (the app's People and the Maps screens read it), as the viewer
++        ec.user.internalLoginUser(USERNAMES[ANA])
++        shared.live = ec.resource.script("component://framework/service/org/moqui/maps/MapConfig.js").execute("liveShares", {})
++    },
++    then() {
++        shared.first.errors == ""
++        shared.first.statusCode == 200
++        shared.first.taken == 3
++        shared.first.duplicates == 0
++        shared.first.throughDate == shared.start + 30000
++        shared.pushed.length == 1
++        shared.pushed[0].latitude == 40.3
++        shared.pushed[0].batteryLevel == 81
++        shared.read.trailCount == 3
++        shared.read.trailList.map(row => row.latitude).join(",") == "40.1,40.2,40.3"
++        shared.read.latest.batteryLevel == 81
++        Array.from(shared.live.locationShares).find(row => row.shareId == shared.shareId).latest.batteryLevel == 81
++    }
++})
++
++feature("the same batch sent again is taken once, and a bad position is dropped without refusing the rest", {
++    when() {
++        later(6000)
++        shared.again = batch(shared.shareId, [point(10, 40.1, 83), point(20, 40.2, 82), point(30, 40.3, 81)])
++        later(6000)
++        shared.mixed = batch(shared.shareId, [point(40, 95, 80), point(50, 40.5, 120), point(60, 40.6, 79), {latitude: 40.7}])
++        shared.read = as(ANA, "get#Share", {shareId: shared.shareId})
++    },
++    then() {
++        shared.again.statusCode == 200
++        shared.again.taken == 0
++        shared.again.duplicates == 3
++        shared.mixed.statusCode == 200
++        shared.mixed.errors == ""
++        shared.mixed.taken == 1
++        shared.mixed.dropped == 3
++        shared.mixed.throughDate == shared.start + 60000
++        shared.read.trailCount == 4
++        shared.read.latest.latitude == 40.6
++    }
++})
++
++feature("a batch counts as one report for the rate, and an empty or oversized batch is refused", {
++    when() {
++        shared.soon = batch(shared.shareId, [point(70, 40.7, 78)])
++        later(6000)
++        shared.empty = batch(shared.shareId, [])
++        shared.big = batch(shared.shareId, Array.from({length: 501}, (_, i) => point(100 + i, 40.8, 77)))
++        shared.single = as(SAM, "report#Position", {
++            shareId: shared.shareId,
++            latitude: "40.9",
++            longitude: "-111.9",
++            batteryLevel: "76",
++            observedDate: new Date(shared.start + 615000)
++        })
++        later(6000)
++        shared.badBattery = as(SAM, "report#Position", {
++            shareId: shared.shareId,
++            latitude: "40.9",
++            longitude: "-111.9",
++            batteryLevel: "101",
++            observedDate: new Date(shared.start + 620000)
++        })
++        shared.read = as(ANA, "get#Share", {shareId: shared.shareId})
++    },
++    then() {
++        shared.soon.statusCode == 429
++        shared.soon.reasonCode == "RATE_LIMITED"
++        shared.empty.reasonCode == "BAD_BATCH"
++        shared.big.reasonCode == "BAD_BATCH"
++        shared.single.statusCode == 200
++        shared.badBattery.reasonCode == "BAD_BATTERY"
++        shared.read.latest.batteryLevel == 76
++    }
++})
+diff --git a/runtime/components/base/webroot/screen/webroot/qapps.xml b/runtime/components/base/webroot/screen/webroot/qapps.xml
+index b6b511230..6340a4d00 100644
+--- a/runtime/components/base/webroot/screen/webroot/qapps.xml
++++ b/runtime/components/base/webroot/screen/webroot/qapps.xml
+@@ -497,6 +497,7 @@ along with this software (see the LICENSE.md file). If not, see
+                     const out = ec.service.sync().name('org.moqui.maps.LocationServices.report#Position').requireNewTransaction(true)
+                         .parameters({shareId: value('shareId') || '', latitude: value('latitude'), longitude: value('longitude'),
+                             accuracy: value('accuracy'), heading: value('heading'), speed: value('speed'), audienceVersion: value('audienceVersion'),
++                            batteryLevel: value('batteryLevel'),
+                             observedDate: value('observedDate') && Number.isFinite(observed) ? new Date(observed) : null}).call() || {}
+                     // the errors' status (MD5-5): a fault 500, tried again; 401 or 403 a sign-in; a refusal 400, passed over
+                     answer = {statusCode: Number(out.statusCode) || ec.message.errorStatus(), reasonCode: out.reasonCode || null,
+@@ -513,6 +514,32 @@ along with this software (see the LICENSE.md file). If not, see
+             ]]></script></actions>
+         <default-response type="none"/>
+     </transition>
++    <!-- The positions the app kept with no network, in one batch (report#Positions: positions, a JSON list): its outcome
++        as reportClientLocation's, with taken, duplicates, dropped and throughDate. Nothing posted is logged or answered. -->
++    <transition name="reportClientLocations" method="post">
++        <actions><script><![CDATA[
++            if (!ec.user.userId) ec.web.sendJsonError(401, ec.l10n.localize('Authentication required'))
++            else {
++                const p = ec.web.parameters
++                const value = (name) => (p[name] == null ? null : String(p[name]).trim() || null)
++                const number = (v) => (v == null ? null : Number(v))
++                let answer = {statusCode: 500, reasonCode: 'FAILED'}
++                ec.message.pushErrors()
++                try {
++                    const out = ec.service.sync().name('org.moqui.maps.LocationServices.report#Positions').requireNewTransaction(true)
++                        .parameters({shareId: value('shareId') || '', positions: value('positions'), audienceVersion: value('audienceVersion')}).call() || {}
++                    answer = {statusCode: Number(out.statusCode) || ec.message.errorStatus(), reasonCode: out.reasonCode || null,
++                        retryAfterSeconds: number(out.retryAfterSeconds), taken: number(out.taken), duplicates: number(out.duplicates),
++                        dropped: number(out.dropped), throughDate: number(out.throughDate), thruDate: number(out.thruDate),
++                        reason: ec.message.hasError() ? ec.message.errorsString : null}
++                } catch (err) {
++                    answer = {statusCode: 500, reasonCode: 'FAILED'}
++                } finally { ec.message.clearErrors(); ec.message.popErrors() }
++                ec.web.sendJsonResponse(answer)
++            }
++            ]]></script></actions>
++        <default-response type="none"/>
++    </transition>
+     <!-- The share as the app confirms and names it before its location service sends it (get#AppShare): whom with,
+         until when, exact or approximate and its interval, the server's words, never a page's. -->
+     <transition name="clientLocationShare" method="post">
+diff --git a/scripts/moq/desktop.sh b/scripts/moq/desktop.sh
+index be94e9d1a..618d3a228 100644
+--- a/scripts/moq/desktop.sh
++++ b/scripts/moq/desktop.sh
+@@ -366,6 +366,13 @@ task_android() {
+     case $command in dev | build) android_wry_patched "$app" ;; esac
+     # The shell the app embeds (its frontendDist), from the same files as the desktop's.
+     [ "$command" = init ] || stage_client_shell "$ROOT/target/mobile-shell"
++    # Standalone apps can go directly to their stored document. Load the account UI on demand.
++    if [ "$command" != init ] && [ -n "${MOQUI_SAVED_PAGES:-}" ]; then
++        local entry="$ROOT/target/mobile-shell/shell/index.html"
++        sed -e '/<script src="\/libs\/vue\//i\    <template id="account-scripts">' \
++            -e '/<\/body>/i\    </template><script src="/shell/js/launch.js"></script>' \
++            "$entry" > "$entry.tmp" && mv "$entry.tmp" "$entry" || die "could not stage standalone launch"
++    fi
+     # Optional trusted assets for a branded Android entry page, kept out of the shared shell.
+     if [ "$command" != init ] && [ -n "${MOQUI_ANDROID_SHELL:-}" ]; then
+         [ -f "$MOQUI_ANDROID_SHELL/index.html" ] || die "MOQUI_ANDROID_SHELL needs an index.html"

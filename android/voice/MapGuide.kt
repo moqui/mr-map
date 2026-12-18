@@ -279,6 +279,8 @@ internal object GuideControl {
                 "finish" -> { service?.record(false); val id = TrackStore.finish(activity); service?.idle()
                     send(JSONObject().put("type", "finished").put("id", id ?: JSONObject.NULL)) }
                 "status" -> send(TrackStore.status(activity))
+                "share-waiting" -> send(JSONObject().put("type", "share-waiting")
+                    .put("counts", LocationShare.waiting(activity, m.optString("account"))))
                 "tracks" -> send(JSONObject().put("type", "tracks").put("tracks", TrackStore.list(activity)))
                 "track" -> send(JSONObject().put("type", "track").put("id", m.optString("id"))
                     .put("track", TrackStore.read(activity, m.optString("id")) ?: JSONObject.NULL))

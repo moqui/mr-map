@@ -131,3 +131,24 @@ Use synthetic positions only. Never use a real person's location or track.
 8. Finish the track. Check its profile, **Export GPX** to Downloads and **Import GPX** of that file.
 
 The emulator check does not cover a real GPS receiver, battery saver, vendor background limits, Bluetooth audio or a phone restart.
+
+## Sharing on two emulators
+
+Use two emulators, a test server and two synthetic accounts. Never use real places or names.
+A release build takes plain http to no server. Give the test server a certificate from a test root:
+
+1. Make a test root and a `localhost` certificate with an OCSP URL. Android's revocation check refuses one without it.
+2. On each emulator, run `adb root`. Add the root to the system store: bind a tmpfs copy over `/apex/com.android.conscrypt/cacerts` in zygote and its children. Repeat after each reboot.
+3. Run `adb reverse tcp:PORT tcp:PORT` and sign in to `https://localhost:PORT`.
+4. Replay synthetic GPS with `adb emu geo fix`, one fix a second.
+
+| Step | Check |
+| --- | --- |
+| 1 | Share **Until I stop**. Lock the screen. Move for 10 min. The friend gets a position every 10 s and the battery level. |
+| 2 | Reboot the sharing phone. Sharing resumes with a notification. The friend gets new positions. |
+| 3 | Stop the server and turn on airplane mode for 5 min while moving. **N positions waiting to send** shows. After, the friend has the whole path in order, with no duplicates. |
+| 4 | Stop. The friend's list drops the share at once. |
+| 5 | Create a circle, invite, accept, share, pause and leave. A paused share with a left circle goes. |
+
+Airplane mode alone does not cut `adb reverse`: an open connection keeps sending. Stop the server for step 3.
+The emulator has no significant motion sensor and no network location. Step 2 also checks that a still phone without them sends again when it moves.

@@ -45,7 +45,14 @@ Your circle members and chat contacts come first. If nobody matches, invite the 
 Review who can see you and when sharing ends. Confirm in the app and in Android.
 Sharing needs notifications on for MR Map: Android shows a notification while it sends your location.
 Use **Stop** in People to end a share. **Pause** hides your position at once. **Resume** shares again with the same person or circle until the same end.
-Live updates require a network connection.
+Choose **Until I stop** for a share with no end, where the server allows it. The timed choices stay.
+With no signal, the phone keeps every position, up to 7 days or 100,000 positions, encrypted on the phone.
+It sends them in order when the signal comes back. People shows "N positions waiting to send" meanwhile.
+The person who sees your share sees your path, your battery level and the age of your last position.
+After a phone restart, sharing resumes by itself when location is set to **Allow all the time**. A notification says so.
+Without that setting, sharing waits. The next time you open the app, it asks to resume.
+After the share starts, the app asks for **Allow all the time** and to leave MR Map out of battery optimization. Each question comes with its reason.
+Positions come every 10 s while you move and every 5 min while the phone is still. The motion sensor speeds them up when you move again.
 Open **People → Circles** to create a circle, invite a person, accept or decline an invitation, and leave a circle.
 Joining a circle keeps your location private. A member who leaves no longer sees the circle's positions.
 Selecting a shared position keeps directions on the same map. Shared positions stay out of destination history.

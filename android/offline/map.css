@@ -107,6 +107,8 @@
 #field #people-pins {position:absolute;inset:0;pointer-events:none;overflow:hidden}
 #field .friend-pin,#field .person-avatar {border-radius:50%;background:#12564d;color:white;width:44px;height:44px;display:inline-grid;place-items:center;flex:none;font-size:18px;font-weight:bold}
 #field .friend-pin {position:absolute;transform:translate(-50%,-50%);pointer-events:auto;border:3px solid white;box-shadow:0 1px 8px #0006}
+#field .friend-path {position:absolute;left:0;top:0;pointer-events:none}
+#field .friend-path polyline {fill:none;stroke:#12564d;stroke-width:4;stroke-linejoin:round;stroke-linecap:round;opacity:.8}
 #field .sending {background:#12564d;color:white;padding:2px 7px;border-radius:16px}
 #field.people-open .content {max-height:62dvh;overflow-wrap:anywhere}
 #field.people-open .chips {display:none}

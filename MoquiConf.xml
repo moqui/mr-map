@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <moqui-conf xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-moqui-conf.xsd">
+    <!-- People › Share my location › Until I stop: a share runs until its owner stops it, its end moved forward by the
+        server while the phone reports (and by the hourly clean while it has no network). -->
+    <location allow-ongoing="true"/>
     <screen-facade>
         <screen location="component://webroot/screen/webroot/apps.xml">
             <subscreens-item name="Map" menu-title="Map" menu-index="30" location="component://mr-map/screen/Map.xml"/>
