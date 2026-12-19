@@ -1,5 +1,6 @@
 # The gate: one required check for the default branch ruleset (docs/ruleset.json).
-# Each job runs tests that need no secrets, no emulator and no Android build.
+# Each job runs tests that need no secrets, no emulator and no Android build. Local run of the journeys and
+# contracts: test/run-journeys.sh (see its header).
 # No retries: a test that fails once fails the gate.
 name: gate
 
@@ -91,10 +92,62 @@ jobs:
           persist-credentials: false
       - run: bash test/models.sh
 
+  journeys:
+    name: journeys
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # The story journeys and the page contracts run offline in headless Chrome through `moqui test-client`.
+      # The moqui binary is not published: set the repository variables MOQUI_BIN_URL and MOQUI_BIN_SHA256.
+      # Without them this job fails, so the gate never passes without the journeys.
+      - name: Story journeys and contracts
+        env:
+          MOQUI_BIN_URL: ${{ vars.MOQUI_BIN_URL }}
+          MOQUI_BIN_SHA256: ${{ vars.MOQUI_BIN_SHA256 }}
+          JSON_JAR_URL: https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          JSON_JAR_SHA256: 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
+        run: |
+          set -eu
+          if [ -z "$MOQUI_BIN_URL" ] || [ -z "$MOQUI_BIN_SHA256" ]; then
+            echo "::error::Set the repository variables MOQUI_BIN_URL and MOQUI_BIN_SHA256 for the journeys job."
+            exit 1
+          fi
+          export MOQUI_BIN="$RUNNER_TEMP/moqui" JSON_JAR="$RUNNER_TEMP/json.jar"
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar" CHROMIUM="$(command -v google-chrome)"
+          curl -fsSL "$MOQUI_BIN_URL" -o "$MOQUI_BIN"
+          echo "$MOQUI_BIN_SHA256  $MOQUI_BIN" | sha256sum --check
+          chmod +x "$MOQUI_BIN"
+          curl -fsSL "$JSON_JAR_URL" -o "$JSON_JAR"
+          echo "$JSON_JAR_SHA256  $JSON_JAR" | sha256sum --check
+          bash test/run-journeys.sh --existing
+
+  report-contract:
+    name: report-contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: ReportIssue contract (ci0ok, ci0nr) on the host JVM
+        env:
+          JSON_JAR_URL: https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          JSON_JAR_SHA256: 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
+        run: |
+          set -eu
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar" JSON_JAR="$RUNNER_TEMP/json.jar"
+          test -f "$ANDROID_JAR"
+          curl -fsSL "$JSON_JAR_URL" -o "$JSON_JAR"
+          echo "$JSON_JAR_SHA256  $JSON_JAR" | sha256sum --check
+          sh test/contracts/report-issue.sh
+
   gate:
     name: gate
     if: ${{ always() }}
-    needs: [lock, report, discovery, models]
+    needs: [lock, report, discovery, models, journeys, report-contract]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
