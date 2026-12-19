@@ -143,6 +143,25 @@ window.streetStream=(()=>{
         }else for(let x=left;x<=right;x++)for(let y=top;y<=bottom;y++)add(x,y);
         return tiles.sort((a,b)=>Math.hypot(a.x-(left+right)/2,a.y-(top+bottom)/2)-Math.hypot(b.x-(left+right)/2,b.y-(top+bottom)/2));
     }
+    // The z14 tiles of `bounds`, nearest to its center first, less those in `done`. With `stored`, only the tiles
+    // on the device (installed sections and the browsing cache), for squares too large to read from the network.
+    async function nearTiles([west,south,east,north],theme,done=new Set(),stored=false){
+        const n=16384,left=Math.max(0,Math.floor((west+180)*n/360)),right=Math.min(n-1,Math.floor((east+180)*n/360));
+        const top=Math.max(0,Math.floor(tileY(north,n))),bottom=Math.min(n-1,Math.floor(tileY(south,n)));
+        const cx=(left+right)/2,cy=(top+bottom)/2,tiles=[],keys=new Set();
+        const add=(x,y)=>{
+            const key=[areaDownload.release,theme,14,x,y].join("/");
+            if(x<left || x>right || y<top || y>bottom || keys.has(key) || done.has(key))return;
+            keys.add(key);tiles.push({x,y,n,key});
+        };
+        if(stored){
+            const prefix=[areaDownload.release,theme,14,""].join("/"),range=IDBKeyRange.bound(prefix,prefix+"\uffff");
+            for(const source of [()=>store("readonly",t=>t.getAllKeys(range)),()=>offline("tiles","readonly",t=>t.getAllKeys(range))]){
+                try{for(const key of await source()||[]){const [, , ,x,y]=String(key).split("/");add(+x,+y);}}catch(_){}
+            }
+        }else if((right-left+1)*(bottom-top+1)<=400)for(let x=left;x<=right;x++)for(let y=top;y<=bottom;y++)add(x,y);
+        return tiles.sort((a,b)=>Math.hypot(a.x-cx,a.y-cy)-Math.hypot(b.x-cx,b.y-cy));
+    }
     function searchPoints(bytes,tile,theme,project,box){
         const address=theme==="addresses",layer=vectorMaps.decode(bytes)[address?"address":"place"],places=[];
         for(let i=0;i<(layer?.length||0);i++){
@@ -159,8 +178,10 @@ window.streetStream=(()=>{
             }else if(!address && p["@name"]){
                 let address;
                 try{address=JSON.parse(p.addresses||"[]")?.[0];}catch(_){}
+                // Brand, category words, phone, website and socials go last, for the place card and the ranking.
                 places.push([p["@name"],(p.basic_category||"Place").replaceAll("_"," "),x,y,null,
-                    address?.locality||"",(address?.region||"").split("-").at(-1),address?.freeform||""]);
+                    address?.locality||"",(address?.region||"").split("-").at(-1),address?.freeform||"",
+                    ...(window.placeSearch?[window.placeSearch.details(p)]:[])]);
                 for(const fields of areaDownload.venueAddresses(p.addresses))
                     places.push([p["@name"]+" · "+fields[1]+" "+fields[0],"Address",x,y,fields]);
             }
@@ -567,9 +588,10 @@ window.streetStream=(()=>{
             return labels.map(([x,y,name])=>[x-name.length*3.2,x+name.length*3.2,y]);
         }
         // Search uses the same disk budget as browsing. Do not send the search string.
-        async function search(bounds,theme,project,box,online,valid,accept){
-            const token=generation,tiles=searchTiles(bounds,theme),missing=[];
-            if(!tiles)return "Address search needs a smaller area";
+        // `given`: the tiles to read (nearTiles), instead of the tiles of `bounds`.
+        async function search(bounds,theme,project,box,online,valid,accept,given){
+            const token=generation,tiles=given||searchTiles(bounds,theme),missing=[];
+            if(!tiles)return "Partial coverage";
             const summary=tiles.partial?"Sample of this area":"";
             if(tiles.cached)try{await tiles.cached();}catch(_){}
 
@@ -637,6 +659,6 @@ window.streetStream=(()=>{
         }
         return {draw,stop,ready,status,clear,search,water};
     }
-    return {create,visible,archive,parse,searchTiles,searchPoints,sections,install,removeSection,ranges,
+    return {create,visible,archive,parse,searchTiles,nearTiles,searchPoints,sections,install,removeSection,ranges,
         elevationPlan,complete,describe,item:permanent,corridor,corridorTiles,segmentPieces};
 })();

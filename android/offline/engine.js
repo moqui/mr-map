@@ -158,11 +158,19 @@
     }
     function index(data, searchOnly=false) {
         const {project,inside} = projection(data.region);
-        const points = data.places.map(([name, kind, x, y, fields]) => {
+        const details=window.placeSearch?.rowDetails;
+        const points = data.places.map(row => {
+            const [name, kind, x, y, fields] = row, meta = details?.(row);
             const p={name,kind,point:[x,y],key:fold(name),category:fold(kind)};
-            if(fields)p.postal=postalRecord(fields);
+            if(Array.isArray(fields))p.postal=postalRecord(fields);
+            // Business details (brand, category words, address, phone, website, hours) from the map data.
+            if(meta)p.meta=data.region?.timeZone && !meta.z?{...meta,z:data.region.timeZone}:meta;
+            const address=meta?.a||(typeof row[7]==="string"?row[7]:"");
+            if(address)p.address=[address,meta?.l||row[5]].filter(Boolean).join(", ");
             return p;
         });
+        // OpenStreetMap opening hours in the pack, joined to the places by distance and name.
+        if(data.hours)window.placeSearch?.joinHours(points,data.hours);
         // A path may have no point label. Index its geometry by name, independently
         // of the permitted routing graph. A point on the line is never a trailhead.
         const paths=new Map(),isPath=p=>/^(path|trail|hiking trail|recreational trail or path)$/.test(fold(p.kind||""));
@@ -584,5 +592,20 @@
         if (!valid && !a.includes(".") && !b.includes(".")) return null;
         return {lat, lon, valid};
     }
-    window.localMap = {coordinates,retailMatches,projection,distance,index,fold,category,states,placeMatcher,springMatcher};
+    // A house number and a street, in any case and with short forms: "12 s main rd", "454n 1325w", "12B Oak Ave #4".
+    // `query` is the form the address index matches (South Main Road); `word` is the street word to look for in rows.
+    const streetTypes=new Set([...expansions.values()]);
+    function addressKey(text){
+        const query=canonical(spaced(String(text||"")).replace(/#/g," unit "));
+        const parts=/^(\d+[a-z]?) (.+)$/.exec(query);
+        if(!parts || coordinates(text))return null;
+        const road=parts[2].split(" ");
+        // "7 eleven" is a name. A street word, a direction or a longer number says address; a miss falls back to places.
+        if(!road.some(w=>streetTypes.has(w) || directions.has(w)) && !(parts[1].length>=2 && road.length>=2))return null;
+        const words=road.filter(w=>!directions.has(w) && !streetTypes.has(w) && !["unit","apt","suite"].includes(w));
+        const word=words.sort((a,b)=>b.length-a.length)[0]||road[0];
+        return {query,number:parts[1],road:parts[2],word};
+    }
+    const isAddress=text=>!!addressKey(text);
+    window.localMap = {coordinates,retailMatches,projection,distance,index,fold,category,states,placeMatcher,springMatcher,addressKey,isAddress,canonical};
 })();

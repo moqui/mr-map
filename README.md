@@ -80,6 +80,17 @@ On launch, Android requests a fresh location while the app is in use. Allow prec
 The app selects a matching installed street map. Outside coverage, an offline regional overview shows your position and accuracy.
 You can decline location and search manually. A location fix does not start sharing.
 
+## Find a place
+
+Type a brand, a business name or a kind of place and tap search. **Starbucks** lists the nearest Starbucks first, then the other branches near you.
+**Apple Store** finds the Apple store, not every place with "apple" in its name. **pharmacy** or **bank** lists that kind of place.
+The search starts at your position, or at the map center, and widens until it finds enough places. It uses only the data on the phone.
+Sort with **Relevance**, **Open now** or **Distance**. Each row shows the category, the distance, open or closed and the address.
+The place card shows the brand, the address, the hours, the phone and the website. Tap **Call**, **Website**, **Share** or **Save**.
+Open and closed come from the phone clock, in the place's time zone. Hours come from OpenStreetMap in region files that include them.
+Type a street address, such as **123 s main rd**, at any zoom. The search looks around you and flies to the house number, or to the nearest number on that street.
+Downloaded and streamed Overture places have no hours: the card says so. There are no ratings, reviews or photos. See [place search](plans/search.md).
+
 ## Find nearby places
 
 Tap **Coffee**, **Restaurants** or **Trails**. Search **trailheads** for marked entrances. A path result shows its closest mapped point. Type a business and city to search beyond the visible map. Tap **Search this area** for a viewport search.
@@ -99,7 +110,7 @@ When the pin is off the mapped ways, the route ends with a straight line to the 
 ## Drive
 
 Tap **Gas**, **Food**, **Coffee**, **Grocery**, **Parking** or **EV charging**, or type a name. Places near you come first, by drive time.
-Choose a place. The card shows its category, the drive time and **Directions** and **Start**. Hours are not in the map data.
+Choose a place. The card shows its category, the drive time, the hours when the map has them, and **Directions** and **Start**.
 Over 2 km, or at car speed, **Directions** opens **Drive**: up to three routes with their times, "via" the main road, and **Avoid highways**, **Avoid tolls** and **Avoid unpaved**. Tap a route on the map to choose it.
 Tap **Start**. The map turns heading up, tilts and zooms by speed. The banner shows the turn, its distance, the street, the lanes where the map has them, and the turn after it. The speed shows red over the posted limit.
 Voice cues come by time: about 24 s and 7 s before each turn, both turns together when two come close, and an extra cue about 2 km before a highway exit. They play with the screen locked, lower music and use Bluetooth. A notification shows the next turn and the arrival time.

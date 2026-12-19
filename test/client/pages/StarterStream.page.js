@@ -256,7 +256,8 @@ test("Keep city metadata on downloaded businesses and match imported venue addre
         vectorMaps.decode=()=>({place:{length:1,feature:()=>({type:1,extent:4096,
             properties:{"@name":"Corner Books",addresses},loadGeometry:()=>[[{x:20,y:30}]]})}});
         const rows=streetStream.searchPoints(new ArrayBuffer(0),{x:1,y:1,n:2},"places",()=>[2,2],[0,0,3,3]);
-        assert.deepEqual(rows[0].slice(5),["Lake City","UT","15 Grand Ave"]);
+        assert.deepEqual(rows[0].slice(5,8),["Lake City","UT","15 Grand Ave"]);
+        assert.deepEqual(rows[0][8],{a:"15 Grand Ave",l:"Lake City",r:"US-UT"});
         const index=localMap.index({places:rows},true);
         assert.equal(index.search("corner books lake city ut",[0,0]).length,1);
         assert.equal(index.search("corner books other city",[0,0]).length,0);

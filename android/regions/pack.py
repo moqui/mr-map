@@ -47,6 +47,25 @@ def records(name):
                 yield row, geom
 
 result = {'release':release, 'land':[], 'roads':[], 'edges':[], 'places':[]}
+
+def details(r):
+    """Business details as android/offline/places.js details(): brand, category words, address, phone, website, socials."""
+    out, brand, tax = {}, r.get('brand') or {}, r.get('taxonomy') or {}
+    if (brand.get('names') or {}).get('primary'): out['b'] = brand['names']['primary'][:80]
+    if brand.get('wikidata'): out['w'] = brand['wikidata'][:20]
+    words = list(dict.fromkeys(w.replace('_',' ') for w in [*(tax.get('hierarchy') or []), tax.get('primary'), r.get('basic_category')] if w))
+    if words: out['c'] = ' '.join(words)[:200]
+    a = (r.get('addresses') or [{}])[0] or {}
+    for key, field, size in (('a','freeform',120),('l','locality',60),('r','region',10),('n','country',4),('o','postcode',12)):
+        if a.get(field): out[key] = a[field][:size]
+    phone = next((p for p in r.get('phones') or [] if p), '')
+    web = next((w for w in r.get('websites') or [] if w), '')
+    if 5 <= len(phone) <= 24: out['p'] = phone
+    if web.startswith(('http://','https://')) and ' ' not in web: out['u'] = web[:200]
+    socials = [u[:200] for u in r.get('socials') or [] if u and u.startswith('https://')][:3]
+    if socials: out['s'] = socials
+    if isinstance(r.get('confidence'), float): out['f'] = round(r['confidence'], 2)
+    return out
 # The water kinds of android/offline/download.js waterKind.
 WATER_KINDS = {'spring':'spring','hot_spring':'hot spring','stream':'stream','river':'river','lake':'lake','oxbow':'lake',
     'lagoon':'lake','pond':'pond','reservoir':'reservoir','basin':'reservoir','water_storage':'reservoir','waterfall':'waterfall',
@@ -165,12 +184,25 @@ for theme in themes:
         if not title or (title.casefold(),x,y) in seen:continue
         seen.add((title.casefold(),x,y))
         place=[title,category,x,y]
+        if theme=='place' and (extra:=details(r)):
+            place.append(extra)
         if theme=='address' and 'postcode' in r:
             levels=[v.get('value') or '' for v in r.get('address_levels') or []]
             place.append([r.get('street') or '',r.get('number') or '',r.get('unit') or '',
                           r.get('postal_city') or (levels[-1] if len(levels)>1 else ''),
                           levels[0] if levels else '',r.get('postcode') or '',r.get('country') or ''])
         result['places'].append(place)
+# OpenStreetMap opening hours (ODbL) for the phone to join by distance and name: region.json "hours" names an
+# Overpass JSON file, for example the answer to [out:json];nwr["opening_hours"]["name"](S,W,N,E);out center tags;
+if custom and metadata.get('hours'):
+    for e in json.loads(Path(metadata['hours']).read_text()).get('elements', []):
+        tags, at = e.get('tags') or {}, e.get('center') or e
+        if not tags.get('name') or not tags.get('opening_hours') or 'lat' not in at: continue
+        if not (west <= at['lon'] <= east and south <= at['lat'] <= north): continue
+        x, y = round((at['lon']-west)*scale, 1), round((north-at['lat'])*111110, 1)
+        result.setdefault('hours', []).append([tags['name'][:200], x, y, tags['opening_hours'][:400], (tags.get('brand') or '')[:200]])
+if custom and metadata.get('timeZone'):
+    result['region']['timeZone'] = metadata['timeZone']
 print({k:len(v) for k,v in result.items()},Counter(p[1] for p in result['places']).most_common(4))
 if not result['edges'] or not result['places']:
     raise ValueError('No walking graph or search entries in this area')

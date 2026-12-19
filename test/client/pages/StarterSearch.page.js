@@ -109,9 +109,11 @@ test("A submitted school name searches outside the visible map",async()=>{
     };
     try{
         submit(name);
-        await waitFor(()=>get("#business .item")?.textContent.includes(name));
+        // The place search widens the square from the map center until it finds the school.
+        await waitFor(()=>row(name) && status().includes("Straight line"));
         assert.ok(span>=10000);
-        assert.equal(get("#business").childElementCount,1);
+        assert.equal(get("h2").textContent,name);
+        assert.ok(get('.content [data-act="pick0"]').textContent.startsWith("1"+name));
         submit("coffee");
         get('[data-act="all-maps"]').click();
         assert.equal(get("h2").textContent,"Search results");

@@ -425,20 +425,45 @@
                 routeClimb(itinerary));
             if(itinerary.climb?.profile)terrain.drawProfile($("#profile"),itinerary.climb.profile);
         } else if(picked) {
-            const place=!["GPS","Coordinates","Path","Track","Plan"].includes(picked.kind) && !/^GPS/.test(picked.kind||"") && !waterKind(picked.kind);
+            const place=!["GPS","Coordinates","Path","Track","Plan","Address"].includes(picked.kind) && !/^GPS/.test(picked.kind||"") && !waterKind(picked.kind);
             const far=gps && Date.now()-fixTime<=60000 && driveDefault(gps,picked.point);
-            panel(picked.name,(picked.postal?.locality||picked.kind)+" · "+distanceLabel(picked.point),
+            panel(picked.name,(picked.note?picked.note+" · ":"")+(picked.postal?.locality||picked.kind)+" · "+distanceLabel(picked.point),
                 (from?button("walk","directions_walk","Walk here","primary"):button("directions",far?"directions_car":"directions_walk","Directions","primary"))+
                 (!from && picked.name!=="My location"?button("drive-start","navigation","Start"):"")+
+                (place?placeLinks(picked):"")+
                 button("save","bookmark",pins.some(p=>coord(p.point)===coord(picked.point))?"Remove":"Save")+button("route-from","flag","Route from")+button("share","share","Share","",false)+trailActions(picked),
                 (waterKind(picked.kind)?'<p class="water-note">'+escape(waterNote(picked.kind))+"</p>":"")+
-                (place?'<div class="place-facts"><p>'+escape(picked.category||picked.kind||"Place")+(picked.address?" · "+picked.address:"")+'</p>'+
-                    '<p>Hours: not in the map data. Check before you go.</p><p id="card-drive">'+(picked.drive!=null?icon("directions_car")+" "+escape(duration(picked.drive)+" drive"):"")+'</p></div>':""));
+                (place?placeFacts(picked):""));
             if(place && picked.drive==null && gps && Date.now()-fixTime<=60000)cardDrive(picked);
         } else if(from) panel("Choose a destination","From "+from.name,button("clear","close","Cancel"));
         else panel(regionName,"Available offline · "+metres(size[0])+" × "+metres(size[1]),
             button("gps","my_location","My location","primary")+button("data","map","Offline maps"));
         render();
+    }
+    // Call and Website open the phone's dialer and browser. The numbers and addresses come from the map data.
+    function placeLinks(p){
+        const m=p.meta||{},phone=String(m.p||"").replace(/[^+0-9]/g,"");
+        return (phone.length>=5?'<a class="link" data-link="call" href="tel:'+attr(phone)+'" rel="noreferrer">'+icon("call")+'Call</a>':"")+
+            (/^https?:\/\//i.test(m.u||"")?'<a class="link" data-link="website" href="'+attr(m.u)+'" rel="noopener noreferrer">'+icon("language")+'Website</a>':"");
+    }
+    const socialName=url=>{try{return new URL(url).hostname.replace(/^(www|m)\./,"").split(".")[0].replace(/^./,c=>c.toUpperCase());}catch(_){return "Social";}};
+    // Brand, category, address, hours (open now from the phone clock in the place's time zone), phone and socials.
+    // No ratings, reviews or photos: there is no free source for them.
+    function placeFacts(p){
+        const m=p.meta||{},fold=localMap.fold,address=placeAddress(p)||p.address||"";
+        const zone=m.z||window.placeSearch?.zoneOf(m.n,m.r)||undefined;
+        const now=m.h?window.placeSearch?.status(m.h,{zone,hour12:hour12()}):null;
+        const week=now?placeSearch.week(m.h,{hour12:hour12()}):[];
+        const brand=m.b && !fold(p.name).includes(fold(m.b))?" · "+m.b:"";
+        return '<div class="place-facts"><p>'+escape(placeKind(p)+brand)+'</p>'+
+            (address?'<p>'+escape(address)+'</p>':"")+
+            (now?'<details><summary class="'+(now.open?"open":"closed")+'">'+escape(now.label)+'</summary><ol>'+
+                week.map(line=>'<li>'+escape(line)+'</li>').join("")+'</ol><p class="source">Hours from OpenStreetMap'+(zone?" · "+escape(zone.replace(/_/g," ")):"")+'. Check before you go.</p></details>':
+                '<p>Hours: not in the map data. Check before you go.</p>')+
+            (m.p?'<p>'+escape(m.p)+'</p>':"")+
+            (/^https?:\/\//i.test(m.u||"")?'<p>'+escape(m.u.replace(/^https?:\/\/(www\.)?/i,"").replace(/\/$/,""))+'</p>':"")+
+            ((m.s||[]).length?'<div class="place-links">'+m.s.map(url=>'<a href="'+attr(url)+'" rel="noopener noreferrer">'+icon("public")+escape(socialName(url))+'</a>').join("")+'</div>':"")+
+            '<p id="card-drive">'+(p.drive!=null?icon("directions_car")+" "+escape(duration(p.drive)+" drive"):"")+'</p></div>';
     }
     // Private track recording. Points stay on this device until the track is deleted.
     function trackUpdate(m){
@@ -1643,19 +1668,225 @@
         }
         return springIndex;
     }
+    // Sort chips and result rows for place results: name, category, distance, open or closed, address.
+    let placeSort="relevance",placeText="",resort=null;
+    const hour12=()=>window.mapClockHour12?.()??true;
+    const attr=s=>escape(s).replaceAll('"',"&quot;");
+    function sortPlaces(list){
+        return window.placeSearch?placeSearch.sort(list,placeSort,{hour12:hour12()}):list;
+    }
+    function sortChips(){
+        return '<div class="sorts" role="group" aria-label="Sort results">'+[["relevance","Relevance"],["open","Open now"],["distance","Distance"]]
+            .map(([key,label])=>'<button type="button" data-act="sort-'+key+'" aria-pressed="'+(placeSort===key)+'">'+label+'</button>').join("")+'</div>';
+    }
+    function placeKind(p){
+        const kind=String(p.kind||"Place");
+        return kind.charAt(0).toUpperCase()+kind.slice(1);
+    }
+    function placeAddress(p){
+        const m=p.meta||{},line=p.address||[m.a,m.l].filter(Boolean).join(", ");
+        return line && !String(p.kind||"").includes(line)?line:"";
+    }
+    function placeRow(p,i,right,extra=""){
+        const address=placeAddress(p);
+        return '<button class="item" data-act="pick'+i+'"><b>'+(i+1)+'</b><span>'+escape(p.name)+
+            '<small>'+escape(placeKind(p)+(extra?" · "+extra:""))+'</small>'+
+            (p.hours?'<small class="'+(p.hours.open?"open":"closed")+'">'+escape(p.hours.label)+'</small>':"")+
+            (address?'<small>'+escape(address)+'</small>':"")+'</span><strong>'+right+'</strong></button>';
+    }
+    const within=(promise,ms)=>Promise.race([promise,new Promise(resolve=>setTimeout(()=>resolve(undefined),ms))]);
+    // A business, brand or place name: start at the person (or the map center) and widen the square until there are
+    // enough strong matches. Reads the open map, other saved maps, the bundled directories and the place tiles on the
+    // device; streaming reads missing tiles. The query never leaves the device.
+    async function placeResults(text,{origin:start,area=false}={}){
+        clearTimeout(searchTimer);
+        tab="explore";
+        const intent=placeSearch.understand(text),fold=placeSearch.fold;
+        const fresh=!area && (start?start===gps:gps && !outside && Date.now()-fixTime<=120000);
+        const origin=(start||(fresh?gps:center)).slice();
+        if(placeText!==text){placeSort="relevance";placeText=text;}
+        const request=near={text,origin,gps:!!fresh,zoom,center:center.slice(),places:true};
+        field.classList.add("nearby");field.classList.remove("searching","changed");
+        expandResults(false);
+        const live=()=>near===request;
+        const title=intent.category?.title||text.trim();
+        const pool=new Map(),started=Date.now(),limit=window.mapSearchLimit||12000;
+        let ranked=[],status="Searching…",radius=0;
+        const worth=placeSearch.probe(intent);
+        function add(p){
+            if(!p?.name || p.kind==="Address" || !Array.isArray(p.point) || !worth(p))return;
+            const key=fold(p.name)+"|"+Math.round(p.point[0]/40)+"|"+Math.round(p.point[1]/40);
+            const old=pool.get(key);
+            if(!old || Object.keys(p.meta||{}).length>Object.keys(old.meta||{}).length)pool.set(key,{...p,gap:distance(origin,p.point)});
+        }
+        function show(){
+            if(!live())return;
+            results=sortPlaces(ranked).slice(0,24);
+            const rows=results.map((p,i)=>placeRow(p,i,metres(p.gap))).join("");
+            const where=request.gps?"My location":area?"This area":"Map center";
+            const searching=status==="Searching…";
+            panel(title,[where,radius?"Within "+metres(radius):"",rows||searching?status:"Nothing found"+(status?" · "+status:"")].filter(Boolean).join(" · "),"",
+                button("near-gps","my_location","Near me")+button("all-maps","search","Search all maps")+(ranked.length?sortChips():"")+
+                (rows||'<p>'+(searching?"Searching…":ranked.length?"None of these places is open now by its mapped hours.":"No matching places nearby.")+'</p>'),true);
+            render();
+        }
+        resort=show;
+        // The open map answers at once, before any other map or tile is read.
+        if(!outside){
+            const t0=performance.now();
+            for(const p of api.points||[])add(p);
+            ranked=placeSearch.rank([...pool.values()],intent,origin);
+            console.info("MRMAP "+JSON.stringify({type:"place-search",ms:Math.round(performance.now()-t0),places:api.points?.length||0,hits:ranked.length}));
+        }
+        show();
+        let saved=[],directory=null;
+        try{saved=(await within(regionFiles.list(),limit))||[];}catch(_){}
+        try{
+            if(!retail){const response=await within(fetch("/shell/start/retail.json"),limit);if(response?.ok)retail=await response.json();}
+            if(!venues){const response=await within(fetch("/shell/start/venues.json"),limit);if(response?.ok)venues=await response.json();}
+        }catch(_){}
+        if(!live())return;
+        // Chains of the bundled directory whose brand matches the query, with their branches.
+        directory=(retail||[]).filter(([brand,kind])=>placeSearch.textScore({name:brand,kind,meta:{b:brand}},intent)>=.9);
+        const loaded=new Map();
+        let partial="";
+        for(const r of placeSearch.radii){
+            if(!live())return;
+            if(Date.now()-started>limit){partial="Results so far · Some maps did not answer";break;}
+            radius=r;
+            const box=[origin[0]-r,origin[1]-r,origin[0]+r,origin[1]+r],bounds=geographic(box);
+            const [w,s,e,n]=bounds,inBox=pt=>pt[0]>=box[0] && pt[1]>=box[1] && pt[0]<=box[2] && pt[1]<=box[3];
+            for(const [brand,kind,branches] of directory)for(const [lat,lon,town,state,country,street,branch] of branches){
+                if(lon<w || lon>e || lat<s || lat>n)continue;
+                add({name:branch && !fold(branch).startsWith(fold(brand))?brand+" · "+branch:brand,kind:kind+" store",point:project(lat,lon),
+                    address:[street,town,state].filter(Boolean).join(", "),meta:{b:brand,c:kind+" store",n:country,r:state}});
+            }
+            for(const [name,kind,lat,lon,town,state,address] of venues||[]){
+                if(lon<w || lon>e || lat<s || lat>n)continue;
+                add({name,kind,point:project(lat,lon),address:[address,town,state].filter(Boolean).join(", ")});
+            }
+            for(const area of [...bundled,...saved.map(id=>({id,bounds:JSON.parse(id)}))]){
+                const [l,b,rr,t]=area.bounds;
+                if(area.id===activeId || l>e || rr<w || b>n || t<s)continue;
+                try{
+                    if(!loaded.has(area.id)){
+                        const pack=await within(loadRegion(area.id),limit);
+                        if(!live())return;
+                        loaded.set(area.id,pack?{grid:projection(pack.region),index:localMap.index({...pack,edges:[]})}:null);
+                    }
+                    const other=loaded.get(area.id);
+                    if(!other)continue;
+                    for(const hit of other.index.points){
+                        const point=project(...other.grid.degrees(hit.point));
+                        if(inBox(point))add({...hit,areaId:area.id,original:hit,point});
+                    }
+                }catch(_){loaded.set(area.id,null);}
+            }
+            if(stream){
+                try{
+                    const read=stream.search(bounds,"places",project,box,streaming,live,rows=>{
+                        for(const row of rows){
+                            if(row[1]==="Address")continue;
+                            const meta=placeSearch.rowDetails(row)||undefined;
+                            add({name:row[0],kind:row[1],point:[row[2],row[3]],meta,
+                                address:[meta?.a||row[7],meta?.l||row[5]].filter(Boolean).join(", ")});
+                        }
+                    });
+                    const answer=await within(read,Math.max(50,limit-(Date.now()-started)));
+                    if(answer===undefined)partial="Results so far · Some maps did not answer";
+                    else if(answer)partial=answer;
+                }catch(_){partial="Partial map coverage";}
+            }
+            if(!live())return;
+            ranked=placeSearch.rank([...pool.values()],intent,origin);
+            show();
+            if(placeSearch.enough(ranked,r))break;
+        }
+        if(!live())return;
+        // Nothing here: the general search names a reason, other maps and cities.
+        if(!ranked.length)return search(text,true,false,false,true);
+        status=partial||"Straight line";
+        show();
+    }
+    // A street address at any zoom: around the person (else the map center), in squares of 1.5, 4 and 10 km read
+    // nearest tile first, then 25 and 60 km from the tiles on the device. The exact house number wins; without
+    // it, the nearest number on that street. The map flies to the result and opens its card.
+    let addressRun=null;
+    async function addressResults(text){
+        clearTimeout(searchTimer);
+        tab="explore";
+        const key=localMap.addressKey(text);
+        if(!key)return search(text,true,false,false,true);
+        const fresh=gps && !outside && Date.now()-fixTime<=120000;
+        const origin=(fresh?gps:center).slice(),request=addressRun={text};
+        const live=()=>addressRun===request && $("input").value.trim()===text.trim();
+        const started=Date.now(),limit=window.mapSearchLimit||12000,fold=localMap.fold;
+        panel("Search results","Searching addresses near "+(fresh?"my location":"the map center")+"…","",'<div id="other"></div>');
+        const rows=[],seen=new Set(),done=new Set(),found=[];
+        const keep=list=>{
+            for(const r of list){
+                if(r[1]!=="Address" || !Array.isArray(r[4]) || !fold(r[4][0]+" "+r[4][1]).includes(key.word))continue;
+                const id=r[0]+"|"+Math.round(r[2])+"|"+Math.round(r[3]);
+                if(!seen.has(id)){seen.add(id);rows.push(r);}
+            }
+        };
+        const add=hit=>{if(!found.some(h=>h.name===hit.name && distance(h.point,hit.point)<5))found.push({...hit,gap:distance(origin,hit.point)});};
+        const exact=()=>found.filter(h=>!/^Nearest match/.test(h.note||""));
+        // Installed maps first: the open map and the saved ones.
+        if(!outside)for(const hit of api.search(text,origin))if(hit.kind==="Address")add(hit);
+        let saved=[];
+        try{saved=(await within(regionFiles.list(),limit))||[];}catch(_){}
+        for(const area of [...bundled.filter(a=>a.id!==activeId),...saved.filter(id=>id!==activeId).map(id=>({id}))]){
+            if(!live() || exact().length)break;
+            try{
+                const pack=await within(loadRegion(area.id),limit);
+                if(!pack)continue;
+                const grid=projection(pack.region),index=localMap.index({...pack,edges:[]},true);
+                for(const hit of index.search(text,grid.project(...degrees(origin))))if(hit.kind==="Address"){
+                    const point=project(...grid.degrees(hit.point));
+                    add({...hit,areaId:area.id,original:hit,point});
+                }
+            }catch(_){}
+        }
+        let status="";
+        if(stream)for(const r of placeSearch?.radii||[1500,4000,10000,25000,60000]){
+            if(!live())return;
+            if(exact().length || Date.now()-started>limit)break;
+            const stored=r>10000,box=[origin[0]-r,origin[1]-r,origin[0]+r,origin[1]+r],bounds=geographic(box);
+            const small=$(".content small");
+            if(small)small.textContent="Searching addresses within "+metres(r)+"…";
+            const tiles=await streetStream.nearTiles(bounds,"addresses",done,stored);
+            for(const t of tiles)done.add(t.key);
+            if(tiles.length){
+                const answer=await within(stream.search(bounds,"addresses",project,box,streaming && !stored,live,keep,tiles),Math.max(50,limit-(Date.now()-started)));
+                if(answer)status=answer;
+            }
+            if(!live())return;
+            if(rows.length)for(const hit of localMap.index({places:rows,edges:[]},true).search(text,origin))if(hit.kind==="Address")add(hit);
+        }
+        if(!live())return;
+        const best=(exact().length?exact():found).sort((a,b)=>a.gap-b.gap)[0];
+        // Not an address after all ("24 hour fitness"), or nowhere on the device: the place search.
+        if(!best)return window.placeSearch?placeResults(text):search(text,true,false,false,true);
+        $("input").value=text;
+        select(best);
+        if(best.note)toast(best.note+(status?" · "+status:""));
+    }
     async function nearbyPlaces(text,origin=center,useGPS=false){
         clearTimeout(searchTimer);
+        if(localMap.isAddress?.(text))return addressResults(text);
         tab="explore";
         if(useGPS && outside){origin=center=project(outside.latitude,outside.longitude);useGPS=false;}
         if(useGPS && (!gps || (!near?.gps && Date.now()-fixTime>60000)))return locate(false,{text});
         const title=localMap.category(text)?.title||text.trim();
+        if(placeText!==text){placeSort="relevance";placeText=text;}
         const request=near={text,origin:origin.slice(),gps:useGPS,zoom,center:center.slice()};
         field.classList.add("nearby");field.classList.remove("searching","changed");
         expandResults(false);
         const box=viewBox(),bounds=geographic(box);
         const current=()=>near===request && request.zoom===zoom && distance(request.center,center)*zoom<1;
         const clipped=!inside(box.slice(0,2)) || !inside(box.slice(2));
-        results=visibleHits(api,text,origin,box);
+        let pool=[];
         const all=[],seen=new Map();
         function merge(more){
             for(const p of more){
@@ -1670,32 +1901,35 @@
                 const [x,y]=pixel(p.point),cell=Math.floor(x/58)+"|"+Math.floor(y/58);
                 if(!cells.has(cell)){chosen.add(p);cells.add(cell);}
             }
-            results=title==="Hot springs"?all.slice():all.filter((p,i)=>i<24 || chosen.has(p)).slice(0,120);
+            pool=title==="Hot springs"?all.slice():all.filter((p,i)=>i<24 || chosen.has(p)).slice(0,120);
+            results=pool;
         }
-        merge(results);
-        let ranked=false;
+        merge(visibleHits(api,text,origin,box));
+        let ranked=false,shownStatus="";
         function show(status){
             if(!current())return;
-            if(ranked)results.sort((a,b)=>(a.drive??Infinity)-(b.drive??Infinity)||a.gap-b.gap);
-            const rows=results.map((p,i)=>'<button class="item" data-act="pick'+i+'"><b>'+(i+1)+'</b><span>'+escape(p.name)+
-                '<small>'+escape(p.kind)+(ranked && p.drive!=null?" · "+metres(p.gap):"")+'</small></span><strong>'+(ranked && p.drive!=null?escape(duration(p.drive)):metres(p.gap))+'</strong></button>').join("");
+            shownStatus=status;
+            if(ranked)pool.sort((a,b)=>(a.drive??Infinity)-(b.drive??Infinity)||a.gap-b.gap);
+            results=sortPlaces(pool);
+            const rows=results.map((p,i)=>placeRow(p,i,ranked && p.drive!=null?escape(duration(p.drive)):metres(p.gap),ranked && p.drive!=null?metres(p.gap):"")).join("");
             const searching=status==="Searching…";
             panel(title,(useGPS?"My location":"Visible map")+" · "+(rows||searching?(ranked?"By drive time":status||"Straight line"):"Nothing found"+(status?" · "+status:"")),"",
-                button("near-gps","my_location","Near me")+button("all-maps","search","Search all maps")+
-                (rows||'<p>'+(status==="Searching…"?status:"No matches in this view. Move or zoom the map.")+'</p>'),true);
+                button("near-gps","my_location","Near me")+button("all-maps","search","Search all maps")+(pool.length?sortChips():"")+
+                (rows||'<p>'+(status==="Searching…"?status:pool.length?"None of these places is open now by its mapped hours.":"No matches in this view. Tap Search all maps to look farther.")+'</p>'),true);
             render();
         }
+        resort=()=>show(shownStatus);
         show(clipped?"Searching…":"");
         let finished=false;
         // Nearby places by drive time on the streets around the origin, when the streets can be read.
         const rank=async status=>{
             try{
-                const near=results.slice(0,40);
+                const near=pool.slice(0,40);
                 if(near.length && await driveTimes(origin,near) && current()){ranked=true;show(status);}
             }catch(_){}
         };
         const finish=status=>{finished=true;clearTimeout(guard);show(status);rank(status);};
-        const guard=setTimeout(()=>{if(!finished)finish(results.length?"Results so far · Some maps did not answer":"Nothing found in time · Some maps did not answer");},window.mapSearchLimit||12000);
+        const guard=setTimeout(()=>{if(!finished)finish(pool.length?"Results so far · Some maps did not answer":"Nothing found in time · Some maps did not answer");},window.mapSearchLimit||12000);
         const [w,s,e,n]=bounds;
         if(!localMap.category(text) && text.trim().length>=3){
             try{
@@ -1741,7 +1975,7 @@
             }
         }
         const thermal=title==="Hot springs",matchSpring=localMap.springMatcher(text);
-        if(thermal || text.trim().length>=3 && !localMap.category(text) && (!results.length || /spring|thermal|onsen/i.test(text))){
+        if(thermal || text.trim().length>=3 && !localMap.category(text) && (!pool.length || /spring|thermal|onsen/i.test(text))){
             try{
                 const sites=await springs();
                 if(!current())return;
@@ -1765,7 +1999,7 @@
             const hits=visibleHits(localMap.index({...shown,edges:[]}),text,origin,box);
             if(hits.length){merge(hits);show("Straight line");}
         }
-        if(!stream || (!thermal && !trails && !clipped && results.length))return finish(thermal?"Mapped springs · Access unknown":clipped?"Partial map coverage":"");
+        if(!stream || (!thermal && !trails && !clipped && pool.length))return finish(thermal?"Mapped springs · Access unknown":clipped?"Partial map coverage":"");
         let status;
         try{
             status=await stream.search(bounds,/\d/.test(text)?"addresses":"places",project,box,streaming,current,places=>{
@@ -1773,7 +2007,7 @@
                 if(hits.length){merge(hits);show("Searching…");}
             });
         }catch(_){status="Partial map coverage";}
-        finish(thermal && results.length?"Mapped springs · Access unknown":status);
+        finish(thermal && pool.length?"Mapped springs · Access unknown":status);
     }
     let typedHits=[];
     async function nearTyped(text,target){
@@ -2015,7 +2249,7 @@
             outcome==="error"?"Nothing found. Some maps could not be searched.":
             "Nothing found. Check the spelling, or download this area in Maps.";
     }
-    function search(text,submitted=true,spoken=false,all=false){
+    function search(text,submitted=true,spoken=false,all=false,general=false){
         clearTimeout(searchTimer);locationRequest++;$(".notice").textContent="";
         tab="explore"; if($("input").value!==text)$("input").value=text;
         const q=window.localMap.fold(text);
@@ -2025,6 +2259,11 @@
             const useGPS=q.endsWith(" near me") || (gps && distance(gps,center)<10 && Date.now()-fixTime<=60000);
             return nearbyPlaces(text,useGPS&&gps?gps:center,useGPS);
         }
+        // A submitted street address: found around the person at any zoom.
+        if(submitted && !all && !general && localMap.isAddress?.(text))return addressResults(text);
+        // A submitted business, brand or place name: ranked places near the person, as a map app's search.
+        if(submitted && !all && !general && window.placeSearch && q.length>=3 && !/^\d/.test(q) &&
+            !bundled.some(a=>window.localMap.fold(a.name).includes(q) || a.aliases.includes(q)))return placeResults(text);
         const matches=a=>q && (window.localMap.fold(a.name).includes(q)||a.aliases.includes(q));
         areas=bundled.filter(matches);others=[];
         const active=bundled.find(a=>a.id===activeId);
@@ -2234,7 +2473,7 @@
             gps=project(latitude,longitude);fixTime=Date.now();center=gps.slice();zoom=Math.max(1.25,zoom);
             if(nearRequest){
                 $("input").value=nearRequest.text;
-                return nearbyPlaces(nearRequest.text,gps,true);
+                return nearRequest.places?placeResults(nearRequest.text,{origin:gps}):nearbyPlaces(nearRequest.text,gps,true);
             }
             if(startup){
                 picked={name:"My location",kind:"GPS ±"+metres(accuracy),point:gps};
@@ -2377,6 +2616,11 @@
             near=null;$("input").blur();
             return search(query,true,false,true);
         }
+        if(key.startsWith("sort-")){placeSort=key.slice(5);return resort?.();}
+        if(near?.places && (key==="near-name" || key==="near-center")){
+            $("input").blur();
+            return placeResults(near.text,{origin:center,area:true});
+        }
         if(key==="near-name" || key==="near-center"){
             $("input").blur();
             return nearbyPlaces(near?.text||$("input").value);
@@ -2384,7 +2628,8 @@
         if(near && key==="near-gps"){
             $("input").blur();
             if(!gps || Date.now()-fixTime>60000)return locate(false,near);
-            center=gps.slice();return nearbyPlaces(near.text,gps,true);
+            center=gps.slice();
+            return near.places?placeResults(near.text,{origin:gps}):nearbyPlaces(near.text,gps,true);
         }
         if(near && key==="close"){$("input").value="";$("input").blur();return explore();}
         if(key.startsWith("play-")){
@@ -2525,14 +2770,16 @@
             const next=pins.filter(p=>coord(p.point)!==coord(picked.point));
             if(next.length===pins.length) {
                 if(!confirm("Save this pin on this device? Anyone who opens this app can see it."))return;
-                next.unshift({name:picked.name,kind:picked.kind,point:picked.point});
+                next.unshift({name:picked.name,kind:picked.kind,point:picked.point,
+                    ...(picked.meta?{meta:picked.meta}:{}),...(picked.address?{address:picked.address}:{})});
             }
             try{localStorage.setItem(personalKey,JSON.stringify(next));pins=next;explore();}catch(_){toast("Could not save on this device.");}
             return;
         }
         case "share":{
             if(!outside && (!picked || picked.kind==="Last shared position"))return;
-            const text=outside?outside.latitude.toFixed(5)+", "+outside.longitude.toFixed(5):coord(picked.point);
+            const text=outside?outside.latitude.toFixed(5)+", "+outside.longitude.toFixed(5):
+                [picked.meta||picked.address?picked.name:"",placeAddress(picked)||picked.address||"",coord(picked.point)].filter(Boolean).join("\n");
             if(navigator.share)return navigator.share({text}).catch(err=>{if(err.name!=="AbortError")toast(text);});
             if(navigator.clipboard)return navigator.clipboard.writeText(text).then(()=>toast("Coordinates copied"),()=>toast(text));
             return toast(text);
@@ -2656,9 +2903,9 @@
                 const hit=near.groups?.find(g=>distance(g.point,p)<=20/zoom);
                 if(hit?.items.length===1)select(hit.items[0]);
                 else if(hit){
-                    const text=near.text;
+                    const text=near.text,places=near.places;
                     center=hit.point.slice();zoom=Math.min(6,zoom*3);moved=true;render();
-                    nearbyPlaces(text);
+                    if(places)placeResults(text,{origin:center,area:true});else nearbyPlaces(text);
                 }
                 return;
             }

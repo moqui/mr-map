@@ -4,7 +4,7 @@ window.areaDownload=(()=>{
     const themes=[
         ["transportation/segment","Streets",["class","subclass","road_surface","names","subtype","connectors","access_restrictions","road_flags","prohibited_transitions"]],
         ["addresses/address","Addresses",["street","number","unit","postal_city","address_levels","postcode","country"]],
-        ["places/place","Places",["names","basic_category","addresses","operating_status"]],
+        ["places/place","Places",["names","basic_category","addresses","operating_status","brand","taxonomy","phones","websites","socials","confidence"]],
         ["base/water","Water",["names","subtype","class","is_intermittent"]],
         ["base/infrastructure","Drinking water",["names","subtype","class"]]
     ];
@@ -88,10 +88,11 @@ window.areaDownload=(()=>{
             return id;
         }
         const xy=([x,y])=>[Math.round((x-w)*scale*10)/10,Math.round((n-y)*1111100)/10];
-        function point(label,kind,p,address){
+        function point(label,kind,p,address,details){
             if(!label || !inside(p))return;
             const [x,y]=xy(p),key=[label,x,y].join("|");
-            if(!seen.has(key)){seen.add(key);pack.places.push(address?[label,kind,x,y,address]:[label,kind,x,y]);}
+            const extra=address?[address]:details && Object.keys(details).length?[details]:[];
+            if(!seen.has(key)){seen.add(key);pack.places.push([label,kind,x,y,...extra]);}
         }
         function node(link){
             const id=link.connector_id;
@@ -178,7 +179,7 @@ window.areaDownload=(()=>{
             if(theme==="places/place"){
                 if(row.operating_status==="permanently_closed")return;
                 for(const fields of venueAddresses(row.addresses))point(title+" · "+fields[1]+" "+fields[0],"Address",coords,fields);
-                return point(title,(row.basic_category||"Place").replaceAll("_"," "),coords);
+                return point(title,(row.basic_category||"Place").replaceAll("_"," "),coords,null,window.placeSearch?.details(row));
             }
             if(row.subtype!=="road" || row.geometry.type!=="LineString" || coords.length<2)return;
             pack.roads.push([row.class||"road",title,coords.map(xy)]);

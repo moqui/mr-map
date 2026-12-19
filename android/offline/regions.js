@@ -20,7 +20,8 @@ window.regionFiles = (() => {
             !pack.land.every(a => Array.isArray(a) && a.length>1 && text(a[0]) && a.slice(1).every(line)) ||
             !pack.roads.every(a => Array.isArray(a) && text(a[0]) && text(a[1]) && line(a[2])) ||
             !pack.places.every(a => Array.isArray(a) && text(a[0]) && text(a[1]) && point(a.slice(2,4)) &&
-                (a.length===4 || (a.length===5 && a[1]==="Address" && Array.isArray(a[4]) && a[4].length===7 && a[4].every(text)))) ||
+                (a.length===4 || (a.length===5 && a[1]==="Address" && Array.isArray(a[4]) && a[4].length===7 && a[4].every(text)) ||
+                 (a.length===5 && a[1]!=="Address" && window.placeSearch?.validDetails(a[4])))) ||
             !pack.edges.every(a => Array.isArray(a) && node(a[0]) && node(a[1]) &&
                 [1,2,3].includes(a[2]) && text(a[3]) && line(a[4]) &&
                 (a.length===5 || (a.length===6 && Array.isArray(a[5]) && a[5].length===3 && a[5].every(text))))) bad();
@@ -31,6 +32,12 @@ window.regionFiles = (() => {
         if(dem!==undefined && !(dem && Array.isArray(dem.bounds) && dem.bounds.length===4 && dem.bounds.every(Number.isFinite) &&
             Number.isInteger(dem.width) && Number.isInteger(dem.height) && dem.width>1 && dem.height>1 && dem.width*dem.height<=1500000 &&
             typeof dem.data==="string" && dem.data.length===Math.ceil(dem.width*dem.height*2/3)*4)) bad();
+        // OpenStreetMap opening hours: [name, x, y, opening_hours, brand]. The place time zone is an IANA name.
+        if(pack.hours!==undefined && !(Array.isArray(pack.hours) && pack.hours.length<=200000 &&
+            pack.hours.every(h => Array.isArray(h) && h.length===5 && text(h[0]) && point(h.slice(1,3)) && text(h[3]) && h[3].length<=400 && text(h[4])))) bad();
+        if(r.timeZone!==undefined){
+            try{ if(!text(r.timeZone)) bad(); new Intl.DateTimeFormat("en-US",{timeZone:r.timeZone}); }catch(_){ bad(); }
+        }
         if(pack.waterways!==undefined && !(Array.isArray(pack.waterways) &&
             pack.waterways.every(a => Array.isArray(a) && a.length===3 && text(a[0]) && text(a[1]) && line(a[2])))) bad();
         if(pack.connectors!==undefined && !(Array.isArray(pack.connectors) &&
@@ -63,7 +70,7 @@ window.regionFiles = (() => {
             Math.max(...parts.map(p => p.region.bounds[2])), Math.max(...parts.map(p => p.region.bounds[3]))];
         const scale = 111320 * Math.cos((bounds[3]+bounds[1]) * Math.PI/360);
         const credits = [...new Set(parts.flatMap(p => p.region.credits.split("\n")))].join("\n");
-        const out = {release: main.release, region: {name: main.region.name, bounds, scale, credits},
+        const out = {release: main.release, region: {name: main.region.name, bounds, scale, credits, ...(main.region.timeZone ? {timeZone: main.region.timeZone} : {})}, hours: [],
             coverage: parts.map(p => p.region.bounds), joined: parts.map(p => p.region.name),
             land: [], roads: [], edges: [], places: [], waterways: [],
             dems: parts.flatMap(p => p.dems || (p.dem ? [p.dem] : []))};
@@ -110,6 +117,7 @@ window.regionFiles = (() => {
             }
             for (const [kind, ...rings] of pack.land) out.land.push([kind, ...rings.map(ring => ring.map(move))]);
             for (const [kind, name, shape] of pack.waterways || []) out.waterways.push([kind, name, shape.map(move)]);
+            for (const [name, x, y, opening, brand] of pack.hours || []) out.hours.push([name, ...move([x, y]), opening, brand]);
             for (const place of pack.places) {
                 const [x, y] = move(place.slice(2, 4)), key = place[0]+"|"+Math.round(x/5)+"|"+Math.round(y/5);
                 if (placeKeys.has(key)) continue;

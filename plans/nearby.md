@@ -20,4 +20,4 @@ A traveler wants coffee near their current position or a restaurant near a later
 - Show the map limit when the viewport crosses a boundary. Do not fill empty results with places from another city.
 - Verify that a saved map still works after an upgrade. Check the phone layout and a route from a result.
 
-Hours, ratings and live availability require additional data. Walking distance comes from Directions.
+Hours come from OpenStreetMap where the region file has them ([place search](search.md)). Ratings and live availability have no free source. Walking distance comes from Directions.
