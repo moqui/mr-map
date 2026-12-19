@@ -1,7 +1,8 @@
 // The app's own map stays mounted. The host owns credentials, location permission,
 // the native confirmation, reporting service and foreground notification.
 window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=window.moquiDesktop,
-    invoke=(command,args)=>window.__TAURI_INTERNALS__.invoke(command,args),request=window.fetch.bind(window)})=>{
+    invoke=(command,args)=>window.__TAURI_INTERNALS__.invoke(command,args),request=window.fetch.bind(window),
+    toast=()=>{},here=()=>null,tripInfo=()=>null,sheet=()=>{},native=null,askWaitMs=8000})=>{
     const $=selector=>field.querySelector(selector);
     const label=share=>(share.purposeText==="SOS"?"SOS · ":"")+(share.ownerName||share.label||"Shared location");
     const audience=share=>(share.audience||[]).map(person=>person.name).filter(Boolean).join(", ")||"No current recipients";
@@ -73,6 +74,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
     }
     function leave(){
         view="";generation++;termId++;users=[];target=null;sent=null;
+        if(tripMode){tripMode=null;sheet(null);}
         field.classList.remove("people-open");$("#people-pins")?.replaceChildren();
         try{socket?.close();}catch(_){}
         socket=null;topics="";
@@ -88,7 +90,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
             html+='<div class="share-line"><span>'+(isSos(s)?'<b class="friend-sos">SOS · </b>':"")+escape(audience(s))+'<small>'+escape(precision(s.approximate)+" · "+ends(s))+
                 '</small><small>'+escape(active.includes(s.shareId)?"Sending from this phone":age(s))+'</small>'+
                 (waiting[s.shareId]>0?'<small role="status">'+escape(waitingText(waiting[s.shareId]))+'</small>':"")+'</span>'+
-                (load("sent")[s.shareId]?action("pause-"+i,"pause","Pause"):"")+
+                (s.keepTrail!==false?action("mhist-"+i,"history","History"):"")+(load("sent")[s.shareId]?action("pause-"+i,"pause","Pause"):"")+
                 action("stop-"+i,"location_off","Stop","stop-share")+'</div>';
         }
         paused=pausedList();
@@ -103,9 +105,11 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         for(const [i,s] of theirs.entries()){
             if(!live(s))continue;
             html+='<button class="item" data-act="person-view-'+i+'"><span class="person-avatar">'+escape((s.ownerName||s.label||"S").slice(0,1))+
-                '</span><span'+(isSos(s)?' class="friend-sos"':"")+'>'+escape(label(s))+'<small>'+escape(age(s)+battery(s)+" · "+precision(s.approximate)+" · "+ends(s))+'</small></span></button>';
+                '</span><span'+(isSos(s)?' class="friend-sos"':"")+'>'+escape(label(s))+'<small>'+escape(age(s)+battery(s)+" · "+precision(s.approximate)+" · "+ends(s))+'</small>'+
+                (trips[s.shareId]?'<small class="trip-line">'+escape(tripWords(trips[s.shareId]))+'</small>':"")+'</span></button>';
         }
-        html+=action("home","refresh","Refresh")+action("circles","groups","Circles")+action("account","manage_accounts","Account")+
+        html+=action("home","refresh","Refresh")+action("circles","groups","Circles")+action("places","place","Places")+
+            action("zones","shield","Privacy zones")+action("account","manage_accounts","Account")+
             (window.mapSos?'<button type="button" data-act="sos-open" aria-label="SOS">'+'<span class="icon" aria-hidden="true">sos</span>SOS</button>':"");
         show("People",status,action("choose","share_location","Share my location","primary"),html);
     }
@@ -125,6 +129,8 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
             if(token!==refreshId)return;
             unknown=true;theirs=[];
         }
+        await moreAfterRefresh(token);
+        if(token!==refreshId)return;
         render();
         if(view==="home")home(note);
         if(view==="detail"){
@@ -137,7 +143,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
     // that ends or leaves this person, a new end or a new position is read again at once, not at the next refresh.
     let socket=null,topics="",pushed=0;
     function listen(){
-        const want=document.hidden||!state.signedIn?"":theirs.map(s=>"locationShare:"+s.shareId).sort().join(",");
+        const want=document.hidden||!state.signedIn?"":theirs.map(s=>"locationShare:"+s.shareId).sort().concat(["MapAlert","MapAsk"]).join(",");
         if(want===topics && (socket || !want))return;
         try{socket?.close();}catch(_){}
         socket=null;topics=want;
@@ -149,6 +155,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         open.onmessage=event=>{
             let push=null;
             try{push=JSON.parse(event.data);}catch(_){return;}
+            if(push?.topic==="MapAsk" || push?.topic==="MapAlert")return morePush(push);
             if(!String(push?.topic||"").startsWith("locationShare:"))return;
             clearTimeout(pushed);pushed=setTimeout(()=>{if(state.signedIn)refresh();},300);
         };
@@ -216,7 +223,8 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
     async function choose(){
         const id=++generation;
         view="choose";target=null;users=[];rooms=[];
-        show("Who can see you?","Checking recipients…",back());
+        const away=()=>tripMode?action("trip-cancel","arrow_back","Back to the drive"):back();
+        show(tripMode?"Who sees your ETA?":"Who can see you?","Checking recipients…",away());
         try{
             const data=await api("shareTargets");
             if(id!==generation)return;
@@ -224,7 +232,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
             ongoingOk=data.ongoingAllowed===true;trailDays=Number(data.trailMaxDays)||30;
             rooms=Array.isArray(data.rooms)?data.rooms:[];
             const choices=rooms.map((room,i)=>action("room-"+i,"groups",escape(room.label),"item")).join("");
-            show("Who can see you?","1 of 3 · Choose one person or circle",back(),
+            show(tripMode?"Who sees your ETA?":"Who can see you?",tripMode?"Choose one person or circle":"1 of 3 · Choose one person or circle",away(),
                 '<form id="person-search"><input aria-label="Find a person" placeholder="Find a person" autocomplete="off" required minlength="2">'+
                 '<button type="submit">Find</button></form><div id="person-results" aria-live="polite"></div>'+
                 (choices?'<div class="eyebrow">Circles</div>'+choices:""));
@@ -343,12 +351,12 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         }
     }
     // The guest link of a share is answered once. The person sends it by email, text message or any app.
-    function invitation(link){
+    function invitation(link,backAct=null){
         view="link";sent=link;
         const text="See my location until "+time(link.end)+": "+link.url;
         const mail="mailto:?subject="+encodeURIComponent("My location")+"&body="+encodeURIComponent(text);
         const sms="sms:?body="+encodeURIComponent(text);
-        show("Send the invitation","Sharing until "+time(link.end),back(),
+        show("Send the invitation","Sharing until "+time(link.end),backAct?action(backAct,"arrow_back","Back to the drive"):back(),
             '<p>Send this link to the person you invite. Anyone with it can see your location until '+escape(time(link.end))+'.</p>'+
             '<input readonly aria-label="Guest link" value="'+escape(link.url).replaceAll('"',"&quot;")+'">'+
             (link.pathOnly?"<small>This server has no web address set. Add your server address before the link.</small>":"")+
@@ -374,9 +382,13 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         // an SOS that reached this person: seen, for its owner's screen
         if(center && isSos(share))request("/apps/Map/sosSeen",{method:"POST",cache:"no-store",body:new URLSearchParams({shareId:share.shareId}),
             headers:{Accept:"application/json","X-Requested-With":"XMLHttpRequest"}}).catch(()=>{});
+        const t=trips[share.shareId],asked=asks[share.shareId];
         show(label(share),age(share)+battery(share)+" · "+precision(share.approximate)+" · "+ends(share),
             (point(share)?action("directions","directions_walk","Directions","primary"):"")+back(),
-            trail.length>1?'<small>Path: '+trail.length+' positions since '+escape(time(trail[0].observedDate))+'</small>':"");
+            (t?'<p class="trip-line">'+escape(tripWords(t))+'</p>':"")+
+            (trail.length>1?'<small>Path: '+trail.length+' positions since '+escape(time(trail[0].observedDate))+'</small>':"")+
+            action("ask","my_location","Ask for location now","item")+(asked?'<p role="status">'+escape(askText(asked))+'</p>':"")+
+            (share.keepTrail!==false?action("hist","history","History","item"):""));
         loadTrail(share);
     }
     // The path the person shared (their kept trail, the newest 1,000 positions), drawn on the map in time order.
@@ -473,7 +485,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         }
         if(key==="invite"){
             target={value:"link",label:"Guest link",link:true};minutes=Math.min(limit*60,60);approx=false;
-            return duration();
+            return tripMode?tripReview():duration();
         }
         if((key==="send" || key==="copy") && view==="link")return pass(key);
         const [type,i]=key.split("-");
@@ -495,6 +507,8 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
             return circles(done.error||"You left the circle.");
         }
         if(type==="cinvite" && circleData.circles[i])return circleInvite(circleData.circles[i]);
+        const more=await moreHandle(key,type,i);
+        if(more!==undefined)return more;
         if(type==="cperson" && invitees[i] && circle){
             const done=await circleCall("updateCircle",{operation:"invite",chatRoomId:circle.chatRoomId,invitee:invitees[i].value},true);
             return circles(done.error||"Invitation sent to "+invitees[i].label+".");
@@ -523,7 +537,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
             const choice=(type==="room"?rooms:users)[i];
             if(!choice?.value)return;
             target={...choice,room:type==="room"};minutes=Math.min(limit*60,60);approx=false;
-            return duration();
+            return tripMode?tripReview():duration();
         }
         if(!target)return;
         if(key==="directions" && point(target) && live(target))return directions(target.latest.latitude,target.latest.longitude,label(target));
@@ -531,6 +545,290 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         if(key==="duration")return duration();
         if(key==="review" && view==="duration")return review();
         if(key==="confirm")return confirmShare();
+    }
+
+    // ----- More for shared locations (Share.js on the server, MapShareMore.kt on the phone): history, places and their
+    // alerts, privacy zones, "ask for location now" and the ETA share of a drive. Each server call answers JSON or
+    // {error:{code,message}} with the reason, shown where it is asked.
+    let hist={share:null,day:0,data:null},placeData={places:[],alerts:[]},zoneList=[],asks={},trips={},answered=new Set();
+    let tripMode=null,trip=null,zonesFor="";
+    const DAY=86400000;
+    const shareNative=()=>native||window.mapShareNative;
+    const post=message=>{try{shareNative()?.postMessage(JSON.stringify(message));return !!shareNative();}catch(_){return false;}};
+    const clock=t=>new Date(Number(t)).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit",hour12:window.mapClockHour12?.()});
+    const dayStart=offset=>{const d=new Date();d.setHours(0,0,0,0);d.setDate(d.getDate()-offset);return d.getTime();};
+    const dayName=offset=>offset===0?"Today":offset===1?"Yesterday":new Date(dayStart(offset)).toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"});
+    const km=m=>m>=1000?(m/1000).toFixed(1)+" km":Math.round(m)+" m";
+    const tripWords=t=>t.arrived?"Arrived at "+t.destinationName:"To "+t.destinationName+" · arrives about "+clock(t.etaDate)+
+        (Number.isFinite(t.remainingMeters)&&t.remainingMeters>0?" · "+km(t.remainingMeters)+" left":"");
+    async function mapCall(name,params,write=false){
+        const data=new URLSearchParams(params||{});
+        const opt={cache:"no-store",headers:{Accept:"application/json","X-Requested-With":"XMLHttpRequest"}};
+        if(write){opt.method="POST";opt.body=data;}
+        let res;
+        try{res=await request("/apps/Map/"+name+(!write && data.size?"?"+data:""),opt);}
+        catch(_){return {error:"Could not reach the server. Check your connection."};}
+        if(res.headers.get("X-Moqui-Offline"))return {error:"You are offline. Connect and try again."};
+        if(res.status===404 && !res.headers.get("content-type")?.includes("json"))return {error:"This server does not have this feature yet."};
+        let answer=null;
+        try{answer=await res.json();}catch(_){}
+        if(res.ok && answer && !answer.error)return answer;
+        return {error:(typeof answer?.error?.message==="string" && answer.error.message)||"Could not reach the server. Try again.",code:answer?.error?.code};
+    }
+    // After each refresh: the trips of the shares shown, the asks of my shares, and my privacy zones on this phone.
+    async function moreAfterRefresh(token){
+        const going=theirs.filter(s=>/^On the way to /.test(s.purposeText||"")).map(s=>s.shareId);
+        const work=[];
+        if(going.length)work.push(mapCall("trips",{shareIds:going.join(",")}).then(out=>{
+            if(token!==refreshId || !Array.isArray(out.trips))return;
+            trips={};for(const t of out.trips)trips[t.shareId]=t;
+        }));else trips={};
+        if(mine.some(live))work.push(mapCall("myAsks").then(out=>{if(Array.isArray(out.asks))answerAsks(out.asks);}));
+        if(state.current && zonesFor!==state.current)work.push(mapCall("privacyZones").then(out=>{
+            if(Array.isArray(out.zones)){zonesFor=state.current;syncZones(out.zones);}
+        }));
+        await Promise.all(work).catch(()=>{});
+    }
+    function morePush(push){
+        const m=push.message||{};
+        if(push.topic==="MapAsk")return answerAsks([{askId:m.askId,shareId:m.shareId,askerName:m.askerName}]);
+        toast(push.title||m.title||"Shared location alert");
+        clearTimeout(pushed);pushed=setTimeout(()=>{if(state.signedIn)refresh();},300);
+    }
+    // Ask: answered by this phone when the share is sent from here (a fresh fix now), else by the next report.
+    function answerAsks(list){
+        for(const a of list){
+            if(!a?.askId || answered.has(a.askId))continue;
+            answered.add(a.askId);
+            const here=active.includes(a.shareId) && post({type:"fixNow",account:state.current||"",shareIds:[a.shareId]});
+            toast((a.askerName||"A friend")+" asked where you are. "+(here?"Your phone sends a new position.":"It is sent with your next position."));
+        }
+    }
+    const askText=a=>a.state==="error"?a.text:a.state==="asked"?"Asked at "+clock(a.askedDate)+" · waiting for a new position":
+        a.state==="answered"?"Answered · the position above is new":a.state==="noAnswer"?"No answer in 10 min. Their phone may be off or offline.":
+        a.state==="notShared"?"They no longer share with you.":"";
+    async function askNow(share){
+        const out=await mapCall("askLocation",{shareId:share.shareId},true);
+        const a=asks[share.shareId]=out.error?{state:"error",text:out.error}:{askId:out.askId,state:out.state,askedDate:out.askedDate};
+        if(view==="detail" && target?.shareId===share.shareId)detail(target,false);
+        waitAsk(share.shareId,a);
+    }
+    function waitAsk(shareId,a){
+        if(a.state!=="asked")return;
+        a.timer=setTimeout(async()=>{
+            if(asks[shareId]!==a)return;
+            const out=await mapCall("askStatus",{askId:a.askId});
+            if(asks[shareId]!==a)return;
+            if(!out.error)a.state=out.state;
+            if(a.state==="answered")await refresh();
+            else if(view==="detail" && target?.shareId===shareId)detail(target,false);
+            waitAsk(shareId,a);
+        },askWaitMs);
+    }
+    // History: a day of the path, its stops with their times; only what the share lets this person see.
+    async function history(share,day=0){
+        const id=++generation;view="history";hist={share,day,data:null};
+        const who=share.role==="owner"?"Your path":label(share);
+        const from=Number(share.fromDate)||Date.now();
+        const days=Math.max(0,Math.min(6,Math.round((dayStart(0)-new Date(from).setHours(0,0,0,0))/DAY)));
+        const chips='<div class="times">'+Array.from({length:days+1},(_,i)=>'<button aria-pressed="'+(i===day)+'" data-act="person-hday-'+i+'">'+
+            escape(dayName(i))+'</button>').join("")+'</div>';
+        show("History",who+" · "+dayName(day),back(),chips+"<p>Loading…</p>");
+        const out=await mapCall("shareHistory",{shareId:share.shareId,fromMillis:dayStart(day),thruMillis:day?dayStart(day-1):Date.now()});
+        if(id!==generation)return;
+        if(out.error)return show("History",out.error,back(),chips);
+        hist.data=out;
+        const pts=out.points||[],stops=out.stops||[];
+        let body=chips;
+        if(out.noTrail)body+="<p>No path is kept for this share.</p>";
+        else if(!pts.length)body+="<p>No positions on this day.</p>";
+        else{
+            body+='<p>'+escape(clock(pts[0].observedDate)+" – "+clock(pts.at(-1).observedDate)+" · "+km(out.distanceMeters)+" · "+out.count+" positions")+'</p>'+
+                '<div class="eyebrow">Stops</div>'+(stops.length?stops.map((s,i)=>action("hstop-"+i,"place",escape(clock(s.fromDate)+" – "+clock(s.thruDate)+" · "+s.minutes+" min"),"item")).join(""):
+                "<small>No stop of 5 min or more.</small>");
+            const last=pts.at(-1);focus(last.latitude,last.longitude);
+        }
+        show("History",who+" · "+dayName(day),back(),body+"<small>Only the time the person shared with you shows.</small>");
+    }
+    // Places of my circles, with the alerts of the last 7 days; a place is added at the map center.
+    async function placesView(note=""){
+        const id=++generation;view="places";
+        show("Places","Loading…",back());
+        const [out,found]=await Promise.all([mapCall("sharePlaces"),circleCall("myCircles")]);
+        if(id!==generation)return;
+        if(out.error)return show("Places",out.error,back()+action("places","refresh","Retry"));
+        placeData={places:Array.isArray(out.places)?out.places:[],alerts:Array.isArray(out.alerts)?out.alerts:[]};
+        if(Array.isArray(found.circles))circleData={...circleData,circles:found.circles};
+        let html=note?'<p role="status">'+escape(note)+'</p>':"";
+        const rooms=circleData.circles;
+        if(!rooms.length)html+="<p>Places belong to a circle. Create or join a circle first.</p>"+action("circles","groups","Circles","item");
+        for(const c of rooms){
+            html+='<div class="eyebrow">'+escape(c.roomName||"Circle")+'</div>';
+            const list=placeData.places.map((p,i)=>[p,i]).filter(([p])=>p.chatRoomId===c.chatRoomId);
+            if(!list.length)html+="<small>No places yet.</small>";
+            for(const [p,i] of list)html+='<div class="share-line"><span>'+escape(p.name)+'<small>'+escape(p.radiusMeters+" m")+'</small></span>'+
+                action("pshow-"+i,"center_focus_strong","Show")+action("pdel-"+i,"delete","Delete")+'</div>';
+        }
+        if(rooms.length)html+='<form id="place-new"><label>Circle<select name="room">'+rooms.map((c,i)=>'<option value="'+i+'">'+escape(c.roomName||"Circle")+'</option>').join("")+
+            '</select></label><input name="name" aria-label="Place name" placeholder="Place name" required maxlength="80">'+
+            '<label>Radius<select name="radius"><option value="100">100 m</option><option value="150" selected>150 m</option><option value="300">300 m</option><option value="500">500 m</option></select></label>'+
+            '<button type="submit">Add at the map center</button></form>'+
+            "<small>When a member who shares with the circle arrives at or leaves a place, the other members get an alert. Two positions in a row must agree, so GPS jitter sends none. A phone at 15 % battery also sends one alert.</small>";
+        html+='<div class="eyebrow">Recent alerts</div>'+(placeData.alerts.length?placeData.alerts.map(a=>'<small>'+escape((a.mine?"You":a.userName||"A member")+" "+
+            (a.eventType==="arrived"?"arrived at "+a.placeName:a.eventType==="left"?"left "+a.placeName:"had a low battery"+(Number.isFinite(a.batteryLevel)?" ("+a.batteryLevel+" %)":""))+" · "+time(a.observedDate))+'</small>').join(""):"<small>No alerts in the last 7 days.</small>");
+        show("Places",placeData.places.length===1?"1 place":placeData.places.length+" places",back(),html);
+        render();
+        const form=$("#place-new");
+        if(form)form.onsubmit=async e=>{
+            e.preventDefault();
+            const c=here(),room=rooms[Number(form.elements.room.value)];
+            if(!c || !room)return placesView("Move the map so its center is the place, then add it.");
+            const done=await mapCall("sharePlaceStore",{operation:"create",chatRoomId:room.chatRoomId,name:form.elements.name.value.trim(),
+                latitude:c[0],longitude:c[1],radiusMeters:form.elements.radius.value},true);
+            placesView(done.error||"Place added.");
+        };
+    }
+    // Privacy zones: kept on the server and on this phone, which applies them before a position leaves it.
+    function syncZones(list){
+        zoneList=list;
+        post({type:"zones",account:state.current||"",zones:list.map(z=>({latitude:z.latitude,longitude:z.longitude,radiusMeters:z.radiusMeters,
+            shownLatitude:z.shownLatitude,shownLongitude:z.shownLongitude,shownAccuracy:z.shownAccuracy}))});
+    }
+    async function zonesView(note=""){
+        const id=++generation;view="zones";
+        show("Privacy zones","Loading…",back());
+        const out=await mapCall("privacyZones");
+        if(id!==generation)return;
+        if(out.error)return show("Privacy zones",out.error,back()+action("zones","refresh","Retry"));
+        zonesFor=state.current||"";syncZones(Array.isArray(out.zones)?out.zones:[]);
+        let html=note?'<p role="status">'+escape(note)+'</p>':"";
+        html+="<p>In a privacy zone, people who see your location get one point somewhere in the zone, never where you are. SOS always sends your exact position.</p>";
+        if(!zoneList.length)html+="<small>No zones yet.</small>";
+        for(const [i,z] of zoneList.entries())html+='<div class="share-line"><span>'+escape(z.name)+'<small>'+escape(z.radiusMeters+" m")+'</small></span>'+
+            action("zshow-"+i,"center_focus_strong","Show")+action("zdel-"+i,"delete","Delete")+'</div>';
+        html+='<form id="zone-new"><input name="name" aria-label="Zone name" placeholder="Zone name, such as Home" required maxlength="80">'+
+            '<label>Radius<select name="radius"><option value="200">200 m</option><option value="300" selected>300 m</option><option value="500">500 m</option><option value="1000">1 km</option></select></label>'+
+            '<button type="submit">Add at the map center</button></form><small>Your phone and the server both apply your zones.</small>';
+        show("Privacy zones",zoneList.length===1?"1 zone":zoneList.length+" zones",back(),html);
+        render();
+        $("#zone-new").onsubmit=async e=>{
+            e.preventDefault();
+            const c=here(),form=e.target;
+            if(!c)return zonesView("Move the map so its center is the zone, then add it.");
+            const done=await mapCall("privacyZoneStore",{name:form.elements.name.value.trim(),latitude:c[0],longitude:c[1],radiusMeters:form.elements.radius.value},true);
+            zonesView(done.error||"Zone added. Your shared position is hidden there.");
+        };
+    }
+    // The ETA of a drive: who sees it, then the same Android question as a share; updated as the drive goes.
+    const tripKey=()=>store("trip");
+    function loadTrip(){try{trip=JSON.parse(localStorage.getItem(tripKey())||"null");}catch(_){trip=null;}}
+    async function tripChoose(){
+        const info=tripInfo();
+        if(!info)return toast("Start a drive to share your ETA.");
+        if(trip)return toast("Your ETA is already shared with "+(trip.label||"a person")+".");
+        try{state=await host.state();}catch(_){}
+        if(!state.signedIn)return toast("Sign in in People to share your ETA.");
+        tripMode=info;sheet("people");
+        return choose();
+    }
+    function tripReview(){
+        view="trip-review";
+        show("Share ETA",target.label,action("choose","arrow_back","Change"),
+            '<p>'+escape("To "+tripMode.name+" · arrives about "+clock(tripMode.eta))+'</p>'+
+            '<p>'+escape(target.label+" sees your position, your route and your arrival time until you arrive.")+'</p>'+
+            (target.link?"":'<label class="approx"><input type="checkbox" id="trip-link"> Also make a link for a person with no account</label>')+
+            "<small>Android asks before sending. The ETA share ends when you arrive or tap Exit.</small>"+
+            action("trip-go","share_location","Share ETA","primary")+action("trip-cancel","close","Cancel"));
+    }
+    async function tripConfirm(){
+        if(saving || view!=="trip-review" || !target || !tripMode)return;
+        saving=true;
+        let note="ETA sharing did not start. Check that location and notifications are on for MR Map.",created=null,link=null;
+        try{
+            if(await notificationsOff()){note=NOTIFICATIONS_OFF;return;}
+            if(!await invoke("location_allow",{exact:true}))return;
+            const info=tripInfo()||tripMode;
+            const one=target.link?null:target.room?{audienceTypeEnumId:"LsaChatRoom",chatRoomId:target.value}:{audienceTypeEnumId:"LsaUser",userId:target.value};
+            const out=await mapCall("tripStart",{audience:JSON.stringify(one?[one]:[]),link:String(!!target.link || !!$("#trip-link")?.checked),
+                destinationName:info.name,latitude:info.lat,longitude:info.lon,etaMillis:Math.round(info.eta),remainingMeters:Math.round(info.metres||0),
+                route:JSON.stringify(info.route||[])},true);
+            if(out.error){note=out.error;return;}
+            created=out.shareId;
+            if(await invoke("location_share_start",{share:{shareId:created}})!=="started")throw Error();
+            trip={shareId:created,label:target.label,eta:info.eta,sentAt:Date.now()};
+            localStorage.setItem(tripKey(),JSON.stringify(trip));
+            note="Sharing your ETA with "+target.label+".";
+            if(out.linkUrl)link={url:out.linkUrl,pathOnly:!/^https?:/.test(out.linkUrl),end:info.eta};
+        }catch(_){
+            if(created)await mapCall("tripEnd",{shareId:created,arrived:"false"},true);
+        }finally{
+            saving=false;
+            toast(note);
+            if(link)invitation(link,"trip-done");
+            else{tripMode=null;leave();sheet(null);}
+        }
+    }
+    function tripUpdate(info){
+        if(!trip || !info || !Number.isFinite(info.eta))return;
+        const now=Date.now();
+        if(now-trip.sentAt<60000 && Math.abs(info.eta-trip.eta)<120000)return;
+        trip.sentAt=now;trip.eta=info.eta;
+        localStorage.setItem(tripKey(),JSON.stringify(trip));
+        const t=trip;
+        mapCall("tripUpdate",{shareId:t.shareId,etaMillis:Math.round(info.eta),remainingMeters:Math.round(info.metres||0)},true).then(out=>{
+            if(out.code==="notFound" && trip===t){trip=null;localStorage.removeItem(tripKey());}
+        });
+    }
+    async function tripEnd(arrived){
+        if(!trip)return;
+        const t=trip;trip=null;localStorage.removeItem(tripKey());
+        await invoke("location_share_stop",{shareId:t.shareId}).catch(()=>{});
+        await mapCall("tripEnd",{shareId:t.shareId,arrived:String(!!arrived)},true);
+        toast(arrived?"You arrived. ETA sharing ended.":"ETA sharing ended.");
+    }
+    async function moreHandle(key,type,i){
+        if(key==="places")return placesView();
+        if(key==="zones")return zonesView();
+        if(key==="trip")return tripChoose();
+        if(key==="trip-go")return tripConfirm();
+        if(key==="trip-cancel" || key==="trip-done"){tripMode=null;leave();sheet(null);return null;}
+        if(type==="mhist" && mine[i])return history({...mine[i],role:"owner"});
+        if(key==="hist" && target)return history(target);
+        if(type==="hday" && hist.share)return history(hist.share,Number(i));
+        if(type==="hstop" && hist.data?.stops?.[i]){const s=hist.data.stops[i];focus(s.latitude,s.longitude);return null;}
+        if(key==="ask" && target && view==="detail")return askNow(target);
+        if(type==="pdel" && placeData.places[i]){
+            const done=await mapCall("sharePlaceStore",{operation:"delete",placeId:placeData.places[i].placeId},true);
+            return placesView(done.error||"Place deleted.");
+        }
+        if(type==="pshow" && placeData.places[i]){const p=placeData.places[i];focus(p.latitude,p.longitude);return null;}
+        if(type==="zdel" && zoneList[i]){
+            const done=await mapCall("privacyZoneStore",{operation:"delete",zoneId:zoneList[i].zoneId},true);
+            return zonesView(done.error||"Zone deleted.");
+        }
+        if(type==="zshow" && zoneList[i]){const z=zoneList[i];focus(z.latitude,z.longitude);return null;}
+        return undefined;
+    }
+    // The map: a day's path and stops, a trip's route and destination, the rings of places and zones.
+    function moreDraw(pixel,pins){
+        const svg=()=>{const el=document.createElementNS("http://www.w3.org/2000/svg","svg");el.setAttribute("class","friend-path");
+            el.setAttribute("width",field.clientWidth);el.setAttribute("height",field.clientHeight);pins.append(el);return el;};
+        const line=(el,points,cls)=>{const l=document.createElementNS("http://www.w3.org/2000/svg","polyline");l.setAttribute("class",cls);
+            l.setAttribute("points",points.map(([lat,lon])=>pixel(lat,lon).map(v=>v.toFixed(1)).join(",")).join(" "));el.append(l);};
+        const ring=(el,lat,lon,metres,cls)=>{const [x,y]=pixel(lat,lon),[,y2]=pixel(lat+metres/111320,lon);
+            const c=document.createElementNS("http://www.w3.org/2000/svg","circle");c.setAttribute("class",cls);
+            c.setAttribute("cx",x.toFixed(1));c.setAttribute("cy",y.toFixed(1));c.setAttribute("r",Math.max(4,Math.abs(y-y2)).toFixed(1));el.append(c);};
+        if(view==="history" && hist.data?.points?.length){
+            const el=svg();
+            if(hist.data.points.length>1)line(el,hist.data.points.map(p=>[p.latitude,p.longitude]),"history-path");
+            for(const s of hist.data.stops||[])ring(el,s.latitude,s.longitude,25,"stop-dot");
+        }
+        if(view==="detail" && trips[target?.shareId]?.route?.length>1){
+            const t=trips[target.shareId],el=svg();
+            line(el,t.route,"trip-route");ring(el,t.latitude,t.longitude,30,"trip-end");
+        }
+        if(view==="places" && placeData.places.length){const el=svg();for(const p of placeData.places)ring(el,p.latitude,p.longitude,p.radiusMeters,"place-ring");}
+        if(view==="zones" && zoneList.length){const el=svg();for(const z of zoneList)ring(el,z.latitude,z.longitude,z.radiusMeters,"zone-ring");}
     }
     function draw(pixel){
         const status=$("#people-status");
@@ -541,7 +839,8 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         status.classList.toggle("sending",!!shares.length);
         const pins=$("#people-pins");
         pins.replaceChildren();
-        if(!["home","detail"].includes(view) || document.hidden)return;
+        if(!["home","detail","history","places","zones"].includes(view) || document.hidden)return;
+        moreDraw(pixel,pins);
         if(view==="detail" && trail.length>1){
             const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
             svg.setAttribute("class","friend-path");svg.setAttribute("width",field.clientWidth);svg.setAttribute("height",field.clientHeight);
@@ -566,6 +865,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         }
         try{
             state=await host.state();
+            loadTrip();
             if(state.current && state.signedIn)await refresh();
         }catch(_){}
     }
@@ -576,5 +876,5 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         else if(state.signedIn)refresh();
     });
     setInterval(()=>{if(!document.hidden && state.signedIn && (view || mine.length))refresh();},30000);
-    return {boot,open,handle,draw,leave};
+    return {boot,open,handle,draw,leave,tripUpdate,tripEnd,tripActive:()=>!!trip};
 };

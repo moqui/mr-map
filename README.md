@@ -56,6 +56,12 @@ Positions come every 10 s while you move and every 5 min while the phone is stil
 Open **People → Circles** to create a circle, invite a person, accept or decline an invitation, and leave a circle.
 Joining a circle keeps your location private. A member who leaves no longer sees the circle's positions.
 Selecting a shared position keeps directions on the same map. Shared positions stay out of destination history.
+**History** (on a person, or on your own share) shows the path of one day, with each stop of 5 min or more and its times. Pick the day at the top. Only the time the person shared with you shows.
+**Ask for location now** sends the person a push. When their app is open and their phone shares with you, it sends a fresh position at once; else the answer comes with their next position. The ask shows waiting, answered or no answer.
+**Places** belong to a circle. Add a place at the map center with a name and a radius. When a member who shares with the circle arrives at or leaves it, the other members get an alert. Two positions in a row must agree, so GPS jitter sends no alert.
+A phone at 15 % battery sends one alert to the people who see it. The next alert comes only after the phone is charged over 30 %.
+**Privacy zones** hide where you are: in a zone, the people who see you get one fixed point somewhere in the zone, with an accuracy that covers the zone. Your phone applies the zones before a position leaves it, and the server applies them again. SOS always sends your exact position.
+While you drive, tap **Share ETA**. Choose a person or a circle, and a link if you want one. They see your position, your route and your arrival time. Sharing ends when you arrive or tap **Exit**.
 Driving was checked on an emulator only (see [drive UX](plans/drive-ux.md)).
 
 ## SOS

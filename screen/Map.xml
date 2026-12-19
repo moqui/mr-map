@@ -203,6 +203,151 @@
         ]]></script></actions>
         <default-response type="none"/>
     </transition>
+    <!-- More for shared locations (android/offline/people.js, ShareServices.xml): history, places and alerts, privacy zones,
+        ask for a position now and the ETA share. Each answers JSON with its status, or {error: {code, message}}. -->
+    <transition name="shareHistory" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.get#ShareHistory').parameters({shareId: p.shareId ?? null, fromMillis: p.fromMillis ?? null, thruMillis: p.thruMillis ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share shareHistory failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="sharePlaces" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.find#SharePlaces').parameters({}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share sharePlaces failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="sharePlaceStore" method="post">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.store#SharePlace').parameters({operation: p.operation ?? null, placeId: p.placeId ?? null, chatRoomId: p.chatRoomId ?? null, name: p.name ?? null, latitude: p.latitude ?? null, longitude: p.longitude ?? null, radiusMeters: p.radiusMeters ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share sharePlaceStore failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="privacyZones" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.find#PrivacyZones').parameters({}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share privacyZones failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="privacyZoneStore" method="post">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.store#PrivacyZone').parameters({operation: p.operation ?? null, zoneId: p.zoneId ?? null, name: p.name ?? null, latitude: p.latitude ?? null, longitude: p.longitude ?? null, radiusMeters: p.radiusMeters ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share privacyZoneStore failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="askLocation" method="post">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.ask#Location').parameters({shareId: p.shareId ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share askLocation failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="askStatus" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.get#AskStatus').parameters({askId: p.askId ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share askStatus failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="myAsks" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.find#MyAsks').parameters({}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share myAsks failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="tripStart" method="post">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.start#Trip').parameters({audience: p.audience ?? null, link: p.link ?? null, destinationName: p.destinationName ?? null, latitude: p.latitude ?? null, longitude: p.longitude ?? null, etaMillis: p.etaMillis ?? null, remainingMeters: p.remainingMeters ?? null, route: p.route ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share tripStart failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="tripUpdate" method="post">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.update#Trip').parameters({shareId: p.shareId ?? null, etaMillis: p.etaMillis ?? null, remainingMeters: p.remainingMeters ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share tripUpdate failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="tripEnd" method="post">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.end#Trip').parameters({shareId: p.shareId ?? null, arrived: p.arrived ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share tripEnd failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="tripInfo" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.get#Trip').parameters({shareId: p.shareId ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share tripInfo failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="trips" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.ShareServices.find#Trips').parameters({shareIds: p.shareIds ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map share trips failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not reach the server. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
     <!-- Driving (android/offline/main.js, MapRoadServices.xml): road info for an area, a report or a vote on one, and
         opt-in anonymous speeds. Each answers JSON with its status, or {error: {code, message}}. -->
     <transition name="roadInfo" method="get" read-only="true">

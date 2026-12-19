@@ -341,7 +341,7 @@ test("A share that ends leaves the friend's list at once, by the server's push",
         assert.equal(sockets.length,1);
         assert.equal(sockets[0].path,"/notws");
         sockets[0].onopen();
-        assert.deepEqual(sockets[0].sent,["subscribe:locationShare:s1"]);
+        assert.deepEqual(sockets[0].sent,["subscribe:locationShare:s1,MapAlert,MapAsk"]);
         shares=[];
         sockets[0].onmessage({data:JSON.stringify({topic:"locationShare:s1",message:{shareId:"s1",event:"ended"}})});
         for(let i=0;i<40 && field.textContent.includes("Friend");i++)await new Promise(resolve=>setTimeout(resolve,25));

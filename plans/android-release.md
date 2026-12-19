@@ -153,6 +153,20 @@ A release build takes plain http to no server. Give the test server a certificat
 Airplane mode alone does not cut `adb reverse`: an open connection keeps sending. Stop the server for step 3.
 The emulator has no significant motion sensor and no network location. Step 2 also checks that a still phone without them sends again when it moves.
 
+## P1 sharing on two emulators
+
+Use the release APK, the test server and the two emulators of the sharing check, two synthetic accounts and synthetic
+positions only. One account shares with the other and with a circle they are both in.
+
+| Step | Check |
+| --- | --- |
+| 1 | **History** on the friend shows today's path and a stop with its times. Another day shows only what was shared then. |
+| 2 | The friend adds a place in the circle. The sharer walks in and out. The friend gets "arrived at" and "left" once each. Jitter at the edge sends none. |
+| 3 | The sharer's battery goes from 40 % to 15 % (`adb emu power capacity`). The friend gets one low-battery alert. |
+| 4 | The sharer adds a privacy zone and walks into it. The friend sees one point in the zone, never the true position. |
+| 5 | The friend taps **Ask for location now**. The sharer's open app sends a fresh fix. The friend sees "Answered". |
+| 6 | The sharer starts a drive and taps **Share ETA**. The friend gets the push and sees the route and the arrival time. Arrival ends the share. |
+
 ## SOS on two emulators
 
 Use the test server and the two emulators of the sharing check, two synthetic accounts and emulator numbers only.

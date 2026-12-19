@@ -1321,6 +1321,7 @@
         const said=side==="ahead"?"Your destination is ahead":"Your destination is on the "+side;
         if(!muted && !trackRecorder.native)walkGuide.speakText?.(said+".");
         driveLog({type:"arrived"});
+        people?.tripEnd?.(true);
         const goal=picked;
         stopGuide();
         panel("You have arrived",goal.name+" · "+said,button("arrive-parking","local_parking","Parking nearby","primary")+button("clear","check","Done"),"");
@@ -1357,8 +1358,10 @@
         const late=r.freeSeconds && r.seconds>r.freeSeconds*1.15;
         // Another sheet (search along the route, a report, a card) stays open while the banner and the map update.
         if(drive.sheet && drive.sheet!=="main"){render();return;}
+        people?.tripUpdate?.({eta:Date.now()+time*1000,metres:left});
         panel(duration(time),metres(left)+" · "+clock(time),
-            button("stop-guide","close","Exit","exit")+button("steps","format_list_numbered","Steps")+button("along","search","Along route"),
+            button("stop-guide","close","Exit","exit")+button("steps","format_list_numbered","Steps")+button("along","search","Along route")+
+            (people?button("person-trip","share_location",people.tripActive?.()?"ETA shared":"Share ETA"):""),
             offer+'<p class="drive-note'+(late?" late":"")+'">'+escape(trafficNote())+'</p>');
         render();
     }
@@ -2782,7 +2785,7 @@
             if(!trip || tracking)return;
             trip.adding=true;return toast("Tap the map or search to add a stop.");
         case "retry-section":if(lastJob){const job=lastJob;lastJob=null;return backgroundJob(job);}return regions();
-        case "stop-guide":stopGuide();return explore();
+        case "stop-guide":people?.tripEnd?.(false);stopGuide();return explore();
         case "guide":return tripGate(itinerary).then(ok=>{if(ok)return startGuide();});
         case "trip-anyway":if(itinerary)itinerary.checked=true;return startGuide();
         case "trip-get":return tripGet();
@@ -2923,9 +2926,21 @@
         const goal={point,name:String(label||"Shared location"),kind:"Last shared position",usedAt:true};
         destination=goal;center=point;explore();routeGPS();
     };
-    const people=window.mapPeople?.({field,panel,escape,button,render,
+    const people=window.mapPeople?.({field,panel,escape,button,render,toast,
         focus(lat,lon){leaveOverview();center=project(lat,lon);zoom=.38;moved=true;render();},
-        directions(lat,lon,label){window.walkToSharedPoint({lat,lon,label});}
+        directions(lat,lon,label){window.walkToSharedPoint({lat,lon,label});},
+        // the map center, for a circle's place or a privacy zone added there
+        here(){return center?degrees(center).map(v=>Math.round(v*1e6)/1e6):null;},
+        // the drive now, for an ETA share: the destination, the arrival time and the route (at most 400 points)
+        tripInfo(){
+            if(!drive || !itinerary || !picked)return null;
+            const r=itinerary,left=Math.max(0,r.metres-(drive.along||0)),time=left*r.seconds/Math.max(1,r.metres);
+            const [lat,lon]=degrees(picked.point),line=r.line||[],step=Math.max(1,Math.ceil(line.length/400));
+            return {name:picked.name||"the destination",lat,lon,eta:Date.now()+time*1000,metres:left,
+                route:line.filter((_,i)=>i%step===0||i===line.length-1).map(q=>degrees(q).map(v=>Math.round(v*1e5)/1e5))};
+        },
+        // People's sheet over the drive (choosing who sees the ETA): the drive's own sheet waits, then comes back
+        sheet(on){if(!drive)return;drive.sheet=on?"people":null;if(!on)driveView();}
     });
     // SOS (sos.js): the rail's button and People's, with the native hold screen, texts and states (MapSos.kt)
     const sos=window.mapSosPage?.({field,panel,escape,button,render});

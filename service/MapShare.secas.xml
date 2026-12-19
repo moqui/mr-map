@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The framework's position reports (org.moqui.maps.LocationServices.report#Position and report#Positions) with MR Map's
+    sharing rules (service/mr/map/Share.js): before the report, a position in one of the owner's privacy zones becomes the
+    zone's shown point; after it, the places, the low-battery alert, the asks and a trip's arrival. A rule's failure is
+    logged and never fails the report. -->
+<secas xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-service-eca.xsd">
+    <seca id="MapShareZonesPosition" service="org.moqui.maps.LocationServices.report#Position" when="pre-auth">
+        <actions><script><![CDATA[
+            let out = {}
+            try { out = ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('zoneReport', {parameters}) || {} }
+            catch (err) { ec.logger.warn('Map privacy zones failed: ' + (err && err.message)) }
+            if (out.changed) for (const k of Object.keys(out.changed)) parameters[k] = out.changed[k]
+        ]]></script></actions>
+    </seca>
+    <seca id="MapShareZonesPositions" service="org.moqui.maps.LocationServices.report#Positions" when="pre-auth">
+        <actions><script><![CDATA[
+            let out = {}
+            try { out = ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('zoneReport', {parameters}) || {} }
+            catch (err) { ec.logger.warn('Map privacy zones failed: ' + (err && err.message)) }
+            if (out.changed) for (const k of Object.keys(out.changed)) parameters[k] = out.changed[k]
+        ]]></script></actions>
+    </seca>
+    <seca id="MapShareAfterPosition" service="org.moqui.maps.LocationServices.report#Position" when="post-service">
+        <actions><script><![CDATA[
+            try { ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('afterReport', {parameters, results}) }
+            catch (err) { ec.logger.warn('Map share rules failed: ' + (err && err.message)) }
+        ]]></script></actions>
+    </seca>
+    <seca id="MapShareAfterPositions" service="org.moqui.maps.LocationServices.report#Positions" when="post-service">
+        <actions><script><![CDATA[
+            try { ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('afterReport', {parameters, results}) }
+            catch (err) { ec.logger.warn('Map share rules failed: ' + (err && err.message)) }
+        ]]></script></actions>
+    </seca>
+</secas>

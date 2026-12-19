@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- More for shared locations (Share.js, plans/plan.md 2.1): history, circle places and alerts, privacy zones, ask for a
+    position now and an ETA share on a drive. Each checks the caller itself and answers {status, body} or
+    {status, error: {code, message}}, sent as JSON by the Map screen. -->
+<services xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-service-definition.xsd">
+    <service verb="get" noun="ShareHistory" allow-remote="false">
+        <description>The path and stops of a share in a time window, as the caller may read the share.</description>
+        <in-parameters><parameter name="shareId"/><parameter name="fromMillis"/><parameter name="thruMillis"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('history', context))</script></actions>
+    </service>
+    <service verb="find" noun="SharePlaces" allow-remote="false">
+        <description>The places of the caller's circles and the alerts of the last 7 days.</description>
+        <in-parameters></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('places', context))</script></actions>
+    </service>
+    <service verb="store" noun="SharePlace" allow-remote="false">
+        <description>Add, change or delete a circle's place (operation create, update or delete); any member may.</description>
+        <in-parameters><parameter name="operation"/><parameter name="placeId"/><parameter name="chatRoomId"/><parameter name="name"/><parameter name="latitude"/><parameter name="longitude"/><parameter name="radiusMeters"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('storePlace', context))</script></actions>
+    </service>
+    <service verb="find" noun="PrivacyZones" allow-remote="false">
+        <description>The caller's privacy zones, with each zone's shown point.</description>
+        <in-parameters></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('zones', context))</script></actions>
+    </service>
+    <service verb="store" noun="PrivacyZone" allow-remote="false">
+        <description>Add a privacy zone (a shown point is chosen at random in it), or delete one (operation delete).</description>
+        <in-parameters><parameter name="operation"/><parameter name="zoneId"/><parameter name="name"/><parameter name="latitude"/><parameter name="longitude"/><parameter name="radiusMeters"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('storeZone', context))</script></actions>
+    </service>
+    <service verb="ask" noun="Location" allow-remote="false">
+        <description>Ask the owner of a share the caller sees for a position now: a push to the owner, whose phone sends a fresh fix.</description>
+        <in-parameters><parameter name="shareId"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('ask', context))</script></actions>
+    </service>
+    <service verb="get" noun="AskStatus" allow-remote="false">
+        <description>The state of the caller's ask: asked, answered, noAnswer (10 min) or notShared.</description>
+        <in-parameters><parameter name="askId"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('askStatus', context))</script></actions>
+    </service>
+    <service verb="find" noun="MyAsks" allow-remote="false">
+        <description>The asks of the last 10 minutes for the caller's own shares not answered yet.</description>
+        <in-parameters></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('myAsks', context))</script></actions>
+    </service>
+    <service verb="start" noun="Trip" allow-remote="false">
+        <description>Start an ETA share for a drive: a share with the destination, route and arrival time; its people get a push.</description>
+        <in-parameters><parameter name="audience"/><parameter name="link"/><parameter name="destinationName"/><parameter name="latitude"/><parameter name="longitude"/><parameter name="etaMillis"/><parameter name="remainingMeters"/><parameter name="route"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('startTrip', context))</script></actions>
+    </service>
+    <service verb="update" noun="Trip" allow-remote="false">
+        <description>The drive's new arrival time and distance left.</description>
+        <in-parameters><parameter name="shareId"/><parameter name="etaMillis"/><parameter name="remainingMeters"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('updateTrip', context))</script></actions>
+    </service>
+    <service verb="end" noun="Trip" allow-remote="false">
+        <description>End an ETA share (arrived true on arrival): its share stops, and on arrival its people get a push.</description>
+        <in-parameters><parameter name="shareId"/><parameter name="arrived"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('endTrip', context))</script></actions>
+    </service>
+    <service verb="get" noun="Trip" allow-remote="false">
+        <description>The destination, route and arrival time of an ETA share, for its owner and its audience.</description>
+        <in-parameters><parameter name="shareId"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('trip', context))</script></actions>
+    </service>
+    <service verb="find" noun="Trips" allow-remote="false">
+        <description>The trips of the shares given (shareIds, comma separated) that the caller may read.</description>
+        <in-parameters><parameter name="shareIds"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Share.js').execute('trips', context))</script></actions>
+    </service>
+</services>

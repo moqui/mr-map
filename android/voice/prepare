@@ -23,7 +23,7 @@ python3 pronunciations.py "$cache/cmudict.dict" "$cache/assets/directions/lexico
 (cd "$cache/assets" && sha256sum -c -) < SHA256SUMS
 (cd "$cache/assets" && sha256sum -c -) < DIRECTIONS.sha256
 mkdir -p "$cache/java"
-cp ModelJob.java ModelStore.java ShellExtension.kt MapTransfer.kt MapGuide.kt MapSos.kt MapCompass.kt "$cache/java/"
+cp ModelJob.java ModelStore.java ShellExtension.kt MapTransfer.kt MapGuide.kt MapSos.kt MapCompass.kt MapShareMore.kt "$cache/java/"
 cp AndroidManifest.xml "$cache/"
 cp rules.pro "$cache/"
 mkdir -p "$cache/assets/transfer"

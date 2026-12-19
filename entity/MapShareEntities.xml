@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- More for shared locations (plans/plan.md 2.1): circle places with arrive and leave alerts, the low-battery alert,
+    privacy zones, "ask for my location now" and an ETA share on a drive. Read and written only by the component's
+    services (ShareServices.xml) and its rules on the framework's position reports (ShareRules.secas.xml). No position
+    of a share is kept here: the positions stay in the framework's own entities. -->
+<entities xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-entity-definition.xsd">
+    <!-- A place of a circle (a chat room the members share with): a name, a center and a radius in metres. A member
+        who shares with the circle makes the other members' alerts "arrived at" and "left". -->
+    <entity entity-name="MapPlace" package="mr.map" cache="never">
+        <field name="placeId" type="id" is-pk="true"/>
+        <field name="chatRoomId" type="id" not-null="true"/>
+        <field name="createdByUserId" type="id"/>
+        <field name="placeName" type="text-medium"/>
+        <field name="latitude" type="number-float"/>
+        <field name="longitude" type="number-float"/>
+        <field name="radiusMeters" type="number-integer"/>
+        <field name="createdDate" type="date-time"/>
+        <relationship type="one-nofk" related="moqui.chat.ChatRoom"/>
+        <index name="MAP_PLACE_ROOM"><index-field name="chatRoomId"/></index>
+    </entity>
+    <!-- Where a member is for a place: in or out, with the change not yet sure (pending, seen pendingCount fixes in a
+        row). lastObserved is the newest fix used, so a fix sent again counts once. -->
+    <entity entity-name="MapPlacePresence" package="mr.map" cache="never">
+        <field name="placeId" type="id" is-pk="true"/>
+        <field name="userId" type="id" is-pk="true"/>
+        <field name="presence" type="text-short"><description>in or out</description></field>
+        <field name="pending" type="text-short"/>
+        <field name="pendingCount" type="number-integer"/>
+        <field name="changedDate" type="date-time"/>
+        <field name="lastObserved" type="number-integer"/>
+        <relationship type="one" related="mr.map.MapPlace"/>
+    </entity>
+    <!-- An alert sent: a member arrived at or left a place (eventType arrived, left), or a low battery (eventType
+        battery, no place). Kept for the circle's "Recent alerts" for 7 days. -->
+    <entity entity-name="MapShareAlert" package="mr.map" cache="never">
+        <field name="alertId" type="id" is-pk="true"/>
+        <field name="eventType" type="text-short"/>
+        <field name="placeId" type="id"/>
+        <field name="chatRoomId" type="id"/>
+        <field name="userId" type="id"><description>Whose move or battery it is</description></field>
+        <field name="batteryLevel" type="number-integer"/>
+        <field name="observedDate" type="date-time"/>
+        <field name="createdDate" type="date-time"/>
+        <index name="MAP_ALERT_ROOM"><index-field name="chatRoomId"/><index-field name="createdDate"/></index>
+        <index name="MAP_ALERT_USER"><index-field name="userId"/><index-field name="createdDate"/></index>
+    </entity>
+    <!-- A person's low-battery alert: armed until the battery reaches 15 %, then off until it is back over 30 %
+        (charged), so it goes once a charge cycle. -->
+    <entity entity-name="MapBatteryState" package="mr.map" cache="never">
+        <field name="ownerUserId" type="id" is-pk="true"/>
+        <field name="armed" type="text-indicator"/>
+        <field name="lastLevel" type="number-integer"/>
+        <field name="alertedDate" type="date-time"/>
+    </entity>
+    <!-- A privacy zone of a person: near its center their shared position is the zone's shown point, with an accuracy
+        that covers the whole zone. The shown point is chosen once, at random inside the zone, so it never tells the
+        center. The phone applies it before a position leaves the phone; the server applies it again to each report. -->
+    <entity entity-name="MapPrivacyZone" package="mr.map" cache="never">
+        <field name="zoneId" type="id" is-pk="true"/>
+        <field name="ownerUserId" type="id" not-null="true"/>
+        <field name="zoneName" type="text-medium"/>
+        <field name="latitude" type="number-float"/>
+        <field name="longitude" type="number-float"/>
+        <field name="radiusMeters" type="number-integer"/>
+        <field name="shownLatitude" type="number-float"/>
+        <field name="shownLongitude" type="number-float"/>
+        <field name="shownAccuracy" type="number-integer"/>
+        <field name="createdDate" type="date-time"/>
+        <index name="MAP_ZONE_OWNER"><index-field name="ownerUserId"/></index>
+    </entity>
+    <!-- "Where are you?": a person who sees a share asks its owner for a position now. Answered when the share takes a
+        position the owner's phone took after the ask. -->
+    <entity entity-name="MapLocationAsk" package="mr.map" cache="never">
+        <field name="askId" type="id" is-pk="true"/>
+        <field name="shareId" type="id" not-null="true"/>
+        <field name="ownerUserId" type="id"/>
+        <field name="askerUserId" type="id"/>
+        <field name="askedDate" type="date-time"/>
+        <field name="answeredDate" type="date-time"/>
+        <index name="MAP_ASK_SHARE"><index-field name="shareId"/><index-field name="askedDate"/></index>
+        <index name="MAP_ASK_OWNER"><index-field name="ownerUserId"/><index-field name="askedDate"/></index>
+    </entity>
+    <!-- An ETA share: a drive's destination, route and arrival time, on a share of the framework's that ends when the
+        driver arrives. The route is at most 400 points, [latitude, longitude]. -->
+    <entity entity-name="MapTrip" package="mr.map" cache="never">
+        <field name="shareId" type="id" is-pk="true"/>
+        <field name="ownerUserId" type="id"/>
+        <field name="destinationName" type="text-medium"/>
+        <field name="latitude" type="number-float"/>
+        <field name="longitude" type="number-float"/>
+        <field name="routeJson" type="text-very-long"/>
+        <field name="etaDate" type="date-time"/>
+        <field name="remainingMeters" type="number-integer"/>
+        <field name="startedDate" type="date-time"/>
+        <field name="updatedDate" type="date-time"/>
+        <field name="arrivedDate" type="date-time"/>
+        <field name="endedDate" type="date-time"/>
+        <index name="MAP_TRIP_OWNER"><index-field name="ownerUserId"/></index>
+    </entity>
+</entities>

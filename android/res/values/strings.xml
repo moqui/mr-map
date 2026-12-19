@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- MR Map's words over the shell's. The sharing notification's SOS button opens the SOS hold screen (MapSos.kt). -->
+<!-- MR Map's words over the shell's. The sharing notification's SOS button opens the SOS hold screen (MapSos.kt). Each
+    fix kept for a share goes through the privacy zones first (MapZoneFilter, MapShareMore.kt). -->
 <resources>
     <string name="location_notification_action" translatable="false">SOS</string>
+    <string name="location_fix_filter" translatable="false">org.moqui.mobile.MapZoneFilter</string>
 </resources>

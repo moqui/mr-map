@@ -109,6 +109,15 @@
 #field .friend-pin {position:absolute;transform:translate(-50%,-50%);pointer-events:auto;border:3px solid white;box-shadow:0 1px 8px #0006}
 #field .friend-path {position:absolute;left:0;top:0;pointer-events:none}
 #field .friend-path polyline {fill:none;stroke:#12564d;stroke-width:4;stroke-linejoin:round;stroke-linecap:round;opacity:.8}
+#field .friend-path polyline.history-path {stroke:#7a3fb0;stroke-width:5}
+#field .friend-path polyline.trip-route {stroke:#1c5fd1;stroke-width:5;stroke-dasharray:10 7}
+#field .friend-path circle {fill:none;stroke-width:3}
+#field .friend-path circle.stop-dot {fill:#7a3fb0;stroke:white}
+#field .friend-path circle.trip-end {fill:#1c5fd1;stroke:white}
+#field .friend-path circle.place-ring {stroke:#12564d;fill:#12564d22}
+#field .friend-path circle.zone-ring {stroke:#8a5a00;fill:#8a5a0022;stroke-dasharray:6 5}
+#field .trip-line {color:#1c5fd1}
+#field #place-new,#field #zone-new {display:grid;gap:6px;padding:8px 0}
 #field .sending {background:#12564d;color:white;padding:2px 7px;border-radius:16px}
 #field.people-open .content {max-height:62dvh;overflow-wrap:anywhere}
 #field.people-open .chips {display:none}

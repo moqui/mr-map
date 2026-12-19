@@ -1196,7 +1196,7 @@ index b7a41ab3d..eed728cb3 100644
 +.m-shell-sign-in .text-caption { line-height: 1.45; }
 +.m-shell-starting { margin: 0; height: 100dvh; }
 diff --git a/crates/moqui-mobile/README.md b/crates/moqui-mobile/README.md
-index fd592e913..62298f46a 100644
+index fd592e913..518ade3ab 100644
 --- a/crates/moqui-mobile/README.md
 +++ b/crates/moqui-mobile/README.md
 @@ -85,7 +85,9 @@ name and icon, installs beside the main app. Set these when you build:
@@ -1209,7 +1209,7 @@ index fd592e913..62298f46a 100644
  
  ```sh
  cat > ~/feed-conf.xml <<'XML'
-@@ -101,6 +103,30 @@ Do not change the Tauri `identifier`: the Kotlin package and the Rust glue use `
+@@ -101,6 +103,33 @@ Do not change the Tauri `identifier`: the Kotlin package and the Rust glue use `
  - Native push needs the new package id in `google-services.json`. Push registration still names `org.moqui.mobile`.
  - `./moq android dev` starts `org.moqui.mobile`, so use `build` and `adb install` for the other app.
  
@@ -1231,7 +1231,10 @@ index fd592e913..62298f46a 100644
 +`org.moqui.mobile.LOCATION_EXTRA`, for the extension to act on (`addOnNewIntentListener`). With a button, the
 +notification uses a silent channel of default importance, so it also shows on the lock screen. Native code that already
 +has the person's deliberate act (a button held down on a native screen) can call `LocationShare.consentHeld(account,
-+untilMs)`: the shares the page starts for that account until then skip the second question.
++untilMs)`: the shares the page starts for that account until then skip the second question. The string
++`location_fix_filter` can name a class of the extension that implements `LocationFixFilter`: each fix the sharing
++service keeps for a share goes through it first, also after a phone restart with no page open. It answers the fix to
++send (a privacy zone's point, say) or none. A filter that fails or does not load keeps no fix.
 +
 +Without it the build takes `src/noExtension/java`, whose `ShellExtension` does nothing. The extension runs as the app:
 +it has the app's permissions and data, and the WebView that shows the shell and every server's pages. A bridge it adds
@@ -1289,7 +1292,7 @@ index 7be3d4284..71edd75c8 100644
 +}
 +-keepnames class app.tauri.plugin.PluginManager
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml b/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
-index d099592ee..effd092be 100644
+index d099592ee..d2ac63da8 100644
 --- a/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
 +++ b/crates/moqui-mobile/gen/android/app/src/main/AndroidManifest.xml
 @@ -9,6 +9,9 @@
@@ -1313,15 +1316,15 @@ index d099592ee..effd092be 100644
      <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
      <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
      <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
-@@ -78,6 +83,7 @@
+@@ -73,6 +78,7 @@
+          the signing certificates of the app it fills, which Android hides from it too (AppsFilter BLOCKED), so it
+          answered no browser at all. -->
      <queries>
 +        <intent><action android:name="org.moqui.mobile.REPORT_DIRECTORY" /></intent>
          <intent>
              <action android:name="android.media.action.IMAGE_CAPTURE" />
          </intent>
-         <intent>
-             <action android:name="android.media.action.VIDEO_CAPTURE" />
-@@ -137,6 +142,12 @@
+@@ -137,6 +143,12 @@
          android:label="${appLabel}"
          android:theme="@style/Theme.moqui_mobile"
          android:usesCleartextTraffic="${usesCleartextTraffic}">
@@ -1334,7 +1337,7 @@ index d099592ee..effd092be 100644
          <!-- The WebView sends Google no metrics of this app, even on a phone whose owner allows usage reports
              (SEC-CLI-123). -->
          <meta-data
-@@ -301,6 +312,13 @@
+@@ -301,6 +313,13 @@
              android:name=".LocationShareService"
              android:exported="false"
              android:foregroundServiceType="location" />
@@ -2150,7 +2153,7 @@ index 000000000..88bb408d7
 +    }
 +}
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationRules.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationRules.kt
-index 32d68c5d5..d9f4d2def 100644
+index 32d68c5d5..dd5f1c477 100644
 --- a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationRules.kt
 +++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationRules.kt
 @@ -15,9 +15,48 @@ import kotlin.math.sqrt
@@ -2219,7 +2222,25 @@ index 32d68c5d5..d9f4d2def 100644
      /**
       * The periodic check of the notification: with notifications off nothing is sent (`stop`, and the shares are
       * stopped on their servers), else it is posted again (`repost`: one the person dismissed comes back).
-@@ -216,13 +262,15 @@ object LocationRules {
+@@ -132,6 +178,17 @@ object LocationRules {
+         if (fix.isNotEmpty() || !queued.containsKey(key)) queued[key] = fix
+     }
+ 
++    /**
++     * The fix kept for a share under an app's fix filter ([LocationFixFilter]): the fix as it is when the app names no
++     * filter; else the filter's answer, or none when it answers none, fails, or is named but did not load. A filter that
++     * fails keeps nothing, so a fix it should have hidden never leaves the phone by a fault.
++     */
++    fun filtered(named: Boolean, filter: ((String) -> String?)?, fix: String): String? = when {
++        !named -> fix
++        filter == null -> null
++        else -> try { filter(fix) } catch (err: Exception) { null }
++    }
++
+     /** A share's key, `account/shareId` (a share id has no `/`). */
+     fun stopKey(account: String, shareId: String): String = "$account/$shareId"
+ 
+@@ -216,13 +273,15 @@ object LocationRules {
      }
  
      /**
@@ -2240,7 +2261,7 @@ index 32d68c5d5..d9f4d2def 100644
          return format.format(java.util.Date(thruMs))
      }
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationShare.kt b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationShare.kt
-index 798b32841..451f5c9e0 100644
+index 798b32841..8b102fa4b 100644
 --- a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationShare.kt
 +++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/LocationShare.kt
 @@ -12,11 +12,18 @@ import android.content.Context
@@ -2274,7 +2295,25 @@ index 798b32841..451f5c9e0 100644
   * app's own dialog, whose words (whom with, until when) are the server's: that dialog, not the page, is the control. The page asks [allow] first, which gives
   * the reason before Android's question. Each fix goes to Rust (`Native.reportLocation`, the host command
   * `report_location`) on this object's own thread ([work]), never the native code's shared one, which pushes and a
-@@ -59,7 +67,26 @@ object LocationShare {
+@@ -50,6 +58,17 @@ import java.util.concurrent.TimeUnit
+  * ([forgetAccount]), on Stop, when notifications are turned off and when the location permission is taken away; Stop
+  * and notifications off stop it on the server too, durably ([LocationStops]). No position is logged.
+  */
++/**
++ * An app's own rule for each fix before it is kept for a share sent from this phone, privacy zones for one: the class
++ * the string `location_fix_filter` names (empty, so none, by default), made once with no arguments. It gets the share's
++ * account and id and the fix as [LocationShareService] makes it (latitude, longitude, time, accuracy, heading, speed,
++ * battery), and answers the fix to keep, changed or not, or null to keep none for that share. It runs on the main
++ * thread for every fix: keep it quick and quiet (no position in a log).
++ */
++interface LocationFixFilter {
++    fun filter(context: Context, account: String, shareId: String, fix: JSONObject): JSONObject?
++}
++
+ object LocationShare {
+     internal const val TAG = "moqui-location"
+     internal const val CHANNEL = "location-sharing"
+@@ -59,7 +78,26 @@ object LocationShare {
      /** The notification was dismissed (Android 14+ lets the person): it is shown again while the shares are sent. */
      internal const val ACTION_REPOST = "org.moqui.mobile.LOCATION_REPOST"
      const val ASK_LOCATION = 4
@@ -2301,7 +2340,7 @@ index 798b32841..451f5c9e0 100644
      /** The longest [allow] waits for the person's answer. */
      private const val ASK_WAIT_S = 60L
  
-@@ -76,6 +103,10 @@ object LocationShare {
+@@ -76,6 +114,10 @@ object LocationShare {
          val audience: String,
          /** The end as the server words it in the owner's zone: "15:30", or "Fri 09:00" when not today. */
          val untilText: String,
@@ -2312,7 +2351,7 @@ index 798b32841..451f5c9e0 100644
      ) {
          val key: String get() = LocationRules.stopKey(account, shareId)
  
-@@ -85,7 +116,8 @@ object LocationShare {
+@@ -85,7 +127,8 @@ object LocationShare {
                  val o = JSONObject(json)
                  Sent(
                      o.getString("account"), o.getString("shareId"), o.getLong("thruDate"), o.optBoolean("approximate"),
@@ -2322,7 +2361,39 @@ index 798b32841..451f5c9e0 100644
                  )
              } catch (err: Exception) {
                  Log.w(TAG, "Not a share to send: ${err.message}")
-@@ -122,9 +154,92 @@ object LocationShare {
+@@ -96,6 +139,31 @@ object LocationShare {
+ 
+     private val shares = LinkedHashMap<String, Sent>()
+ 
++    @Volatile private var fixFilter: LocationFixFilter? = null
++    @Volatile private var fixFilterNamed: Boolean? = null
++
++    /**
++     * The fix (JSON text) as it is kept for `share`: through the app's [LocationFixFilter] when its build names one
++     * ([LocationRules.filtered]); null keeps none. A named filter that does not load keeps no fix at all.
++     */
++    internal fun filtered(context: Context, share: Sent, fix: String): String? {
++        val named = fixFilterNamed ?: synchronized(this) {
++            fixFilterNamed ?: context.getString(R.string.location_fix_filter).trim().let { name ->
++                if (name.isNotEmpty()) fixFilter = try {
++                    Class.forName(name).getDeclaredConstructor().newInstance() as LocationFixFilter
++                } catch (err: Throwable) {
++                    Log.e(TAG, "The fix filter $name did not load: no fix is kept", err)
++                    null
++                }
++                (name.isNotEmpty()).also { fixFilterNamed = it }
++            }
++        }
++        val filter = fixFilter
++        return LocationRules.filtered(named, filter?.let { f -> { text: String ->
++            f.filter(context, share.account, share.shareId, JSONObject(text))?.toString()
++        } }, fix)
++    }
++
+     /**
+      * The shares whose audience grew after the person's Send (a script, or another device, adding people or a group):
+      * not sent until the person confirms the new audience in the app ([confirmPaused]).
+@@ -122,9 +190,92 @@ object LocationShare {
          } catch (err: Throwable) {
              Log.w(TAG, "Rust was not told share ${gone.shareId} is no longer sent: ${err.message}")
          }
@@ -2415,7 +2486,7 @@ index 798b32841..451f5c9e0 100644
      /** The share sent from here by its key, as it is now; null once it is no longer sent. */
      @Synchronized
      fun current(key: String): Sent? = shares[key]
-@@ -169,7 +284,7 @@ object LocationShare {
+@@ -169,7 +320,7 @@ object LocationShare {
  
      internal fun notificationsShown(context: Context): Boolean {
          if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
@@ -2424,7 +2495,7 @@ index 798b32841..451f5c9e0 100644
          return channel == null || channel.importance != NotificationManager.IMPORTANCE_NONE
      }
  
-@@ -233,23 +348,29 @@ object LocationShare {
+@@ -233,23 +384,29 @@ object LocationShare {
          val app = context.applicationContext
          val share = Sent.of(json) ?: return "unavailable"
          ensureChannel(app)
@@ -2456,7 +2527,7 @@ index 798b32841..451f5c9e0 100644
              "started"
          } catch (err: Exception) {
              Log.w(TAG, "The location service did not start: ${err.message}")
-@@ -267,7 +388,8 @@ object LocationShare {
+@@ -267,7 +424,8 @@ object LocationShare {
      private fun confirm(context: Context, share: Sent): Boolean {
          val activity = CallManager.appActivity() ?: return false
          val whom = LocationRules.confirmWhom(share.audience) ?: context.getString(R.string.location_confirm_whom_default)
@@ -2466,7 +2537,7 @@ index 798b32841..451f5c9e0 100644
          val text = context.getString(
              if (share.approximate) R.string.location_confirm_text_approximate else R.string.location_confirm_text, whom, until
          )
-@@ -344,7 +466,7 @@ object LocationShare {
+@@ -344,7 +502,7 @@ object LocationShare {
              PendingIntent.getActivity(context, 2, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
          }
          val text = context.getString(R.string.location_paused_text)
@@ -2475,7 +2546,7 @@ index 798b32841..451f5c9e0 100644
              .setSmallIcon(android.R.drawable.ic_menu_mylocation)
              .setContentTitle(context.getString(R.string.location_paused_title))
              .setContentText(text)
-@@ -420,10 +542,185 @@ object LocationShare {
+@@ -420,10 +578,185 @@ object LocationShare {
          }
      }
  
@@ -2661,7 +2732,7 @@ index 798b32841..451f5c9e0 100644
      }
  
      /** `account` is signed out or removed: none of its shares is sent from here. */
-@@ -439,6 +736,7 @@ object LocationShare {
+@@ -439,6 +772,7 @@ object LocationShare {
       * from here is no longer sent, and is stopped on its server, durably ([LocationStops]: tried until the server confirms, with a "Stopping" notification until then).
       */
      internal fun stopAll(context: Context) {
@@ -2669,7 +2740,7 @@ index 798b32841..451f5c9e0 100644
          val sent = sent()
          for (share in sent) {
              remove(share.key)
-@@ -478,8 +776,29 @@ object LocationShare {
+@@ -478,8 +812,29 @@ object LocationShare {
          }
      }
  
@@ -2699,7 +2770,7 @@ index 798b32841..451f5c9e0 100644
          if (manager.getNotificationChannel(CHANNEL) == null) {
              manager.createNotificationChannel(
                  NotificationChannel(CHANNEL, context.getString(R.string.channel_location), NotificationManager.IMPORTANCE_LOW).apply {
-@@ -504,50 +823,76 @@ object LocationShare {
+@@ -504,50 +859,76 @@ object LocationShare {
              PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
          }
          val last = sent.maxByOrNull { it.thruMs }
@@ -2788,7 +2859,7 @@ index 798b32841..451f5c9e0 100644
      private val check = object : Runnable {
          override fun run() {
              checkShares()
-@@ -564,6 +909,9 @@ class LocationShareService : Service(), LocationListener {
+@@ -564,6 +945,9 @@ class LocationShareService : Service(), LocationListener {
              end()
              return START_NOT_STICKY
          }
@@ -2798,7 +2869,7 @@ index 798b32841..451f5c9e0 100644
          val sent = LocationShare.sent()
          if (!inForeground) {
              // in the foreground at once, as Android asks of a service started for the foreground, even to end
-@@ -578,7 +926,7 @@ class LocationShareService : Service(), LocationListener {
+@@ -578,7 +962,7 @@ class LocationShareService : Service(), LocationListener {
              } catch (err: Exception) {
                  // Android refused (not started from the app in front, or no permission): nothing is sent from here
                  Log.w(LocationShare.TAG, "The location service could not run: ${err.message}")
@@ -2807,7 +2878,7 @@ index 798b32841..451f5c9e0 100644
                  end()
                  return START_NOT_STICKY
              }
-@@ -590,9 +938,11 @@ class LocationShareService : Service(), LocationListener {
+@@ -590,9 +974,11 @@ class LocationShareService : Service(), LocationListener {
          // a change, a dismissed notification (ACTION_REPOST) or a new share: the notification again, and the fixes
          post(sent)
          listen()
@@ -2820,7 +2891,7 @@ index 798b32841..451f5c9e0 100644
      }
  
      private fun post(sent: List<LocationShare.Sent>) {
-@@ -615,7 +965,10 @@ class LocationShareService : Service(), LocationListener {
+@@ -615,7 +1001,10 @@ class LocationShareService : Service(), LocationListener {
              return
          }
          val interval = LocationRules.serviceIntervalMs(sent.map { it.approximate to it.intervalMs }, moving)
@@ -2832,7 +2903,7 @@ index 798b32841..451f5c9e0 100644
          if (asked == Triple(provider, interval, quality)) return
          try {
              lm.removeUpdates(this)
-@@ -628,21 +981,83 @@ class LocationShareService : Service(), LocationListener {
+@@ -628,21 +1017,83 @@ class LocationShareService : Service(), LocationListener {
                  lm.requestLocationUpdates(provider, interval, 0f, this, Looper.getMainLooper())
              }
              asked = Triple(provider, interval, quality)
@@ -2917,7 +2988,7 @@ index 798b32841..451f5c9e0 100644
          if (nowMoving != moving) {
              moving = nowMoving
              listen()
-@@ -654,7 +1069,13 @@ class LocationShareService : Service(), LocationListener {
+@@ -654,7 +1105,15 @@ class LocationShareService : Service(), LocationListener {
          if (location.hasAccuracy()) fix.put("accuracy", location.accuracy.toDouble())
          if (location.hasBearing()) fix.put("heading", location.bearing.toDouble())
          if (location.hasSpeed()) fix.put("speed", location.speed.toDouble())
@@ -2925,14 +2996,16 @@ index 798b32841..451f5c9e0 100644
 +        battery()?.let { fix.put("battery", it) }
 +        val text = fix.toString()
 +        for (share in LocationShare.sent()) {
-+            LocationQueue.add(this, share.key, location.time, text)
++            // the app's own rule first (LocationFixFilter): a fix it hides is never kept for the share
++            val kept = LocationShare.filtered(this, share, text) ?: continue
++            LocationQueue.add(this, share.key, location.time, kept)
 +            flush(share.key)
 +        }
 +        post(LocationShare.sent())
      }
  
      @Deprecated("Android's own, before API 29")
-@@ -671,37 +1092,43 @@ class LocationShareService : Service(), LocationListener {
+@@ -671,37 +1130,43 @@ class LocationShareService : Service(), LocationListener {
      }
  
      /**
@@ -2989,7 +3062,7 @@ index 798b32841..451f5c9e0 100644
          if (reason == "audienceChanged") {
              // the audience grew after the person's Send: not sent until they confirm it in the app
              Log.i(LocationShare.TAG, "Share ${share.shareId}'s audience grew: paused until the person confirms it")
-@@ -711,23 +1138,44 @@ class LocationShareService : Service(), LocationListener {
+@@ -711,23 +1176,44 @@ class LocationShareService : Service(), LocationListener {
          }
          if (reason != null) {
              Log.i(LocationShare.TAG, "Share ${share.shareId} is no longer sent from here: $reason")
@@ -3015,7 +3088,7 @@ index 798b32841..451f5c9e0 100644
 +                flush(key)
 +                return
 +            }
-         }
++        }
 +        val left = LocationQueue.count(this, key)
 +        post(LocationShare.sent())
 +        if (left == 0) return
@@ -3029,7 +3102,7 @@ index 798b32841..451f5c9e0 100644
 +        val run = Runnable {
 +            scheduled.remove(key)
 +            flush(key)
-+        }
+         }
 +        scheduled[key] = run
 +        main.postDelayed(run, waitMs)
      }
@@ -3045,7 +3118,7 @@ index 798b32841..451f5c9e0 100644
       */
      private fun checkShares() {
          val now = System.currentTimeMillis()
-@@ -739,8 +1187,8 @@ class LocationShareService : Service(), LocationListener {
+@@ -739,8 +1225,8 @@ class LocationShareService : Service(), LocationListener {
          }
          var gone = false
          for (share in LocationShare.sent()) {
@@ -3056,7 +3129,7 @@ index 798b32841..451f5c9e0 100644
              gone = LocationShare.remove(share.key) || gone
          }
          if (LocationRules.notificationCheck(LocationShare.notificationsShown(this)) == "stop") {
-@@ -749,6 +1197,10 @@ class LocationShareService : Service(), LocationListener {
+@@ -749,6 +1235,10 @@ class LocationShareService : Service(), LocationListener {
              end()
              return
          }
@@ -3067,7 +3140,7 @@ index 798b32841..451f5c9e0 100644
          if (gone) changedHere() else post(LocationShare.sent())
      }
  
-@@ -770,29 +1222,45 @@ class LocationShareService : Service(), LocationListener {
+@@ -770,29 +1260,45 @@ class LocationShareService : Service(), LocationListener {
          listen()
      }
  
@@ -3186,15 +3259,17 @@ index ec01f2a7f..d668a2215 100644
      if (Build.VERSION.SDK_INT >= 33) wanted.add(Manifest.permission.POST_NOTIFICATIONS)
      val missing = wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/res/values/strings.xml b/crates/moqui-mobile/gen/android/app/src/main/res/values/strings.xml
-index 47df59179..7c8716ba0 100644
+index 47df59179..503b11ab3 100644
 --- a/crates/moqui-mobile/gen/android/app/src/main/res/values/strings.xml
 +++ b/crates/moqui-mobile/gen/android/app/src/main/res/values/strings.xml
-@@ -98,11 +98,24 @@
+@@ -98,11 +98,26 @@
      <string name="channel_location_about">Shown while the app sends your location for a share you started</string>
      <string name="location_sharing_title">Sharing your location</string>
      <string name="location_stop">Stop</string>
 +    <!-- The app's own extra button on the sharing notification (LocationShare.ACTION_EXTRA): none when empty. -->
 +    <string name="location_notification_action" translatable="false"></string>
++    <!-- The app's own rule for each fix before it is kept for a share (LocationFixFilter): a class name, none when empty. -->
++    <string name="location_fix_filter" translatable="false"></string>
      <string name="location_confirm_title">Share your location from this phone?</string>
      <string name="location_confirm_send">Send</string>
      <string name="location_confirm_text">Send your location from this phone to %1$s until %2$s? It goes on while the app is in the background, with a notification and Stop.</string>
@@ -3215,10 +3290,25 @@ index 47df59179..7c8716ba0 100644
      <string name="location_paused_text">People were added to a location share since you said Send, so this phone stopped sending it. Open the app to confirm who sees it now.</string>
      <string name="location_stop_unconfirmed_title">Your server was not told the share stopped</string>
 diff --git a/crates/moqui-mobile/gen/android/app/src/test/java/org/moqui/mobile/LocationRulesTest.kt b/crates/moqui-mobile/gen/android/app/src/test/java/org/moqui/mobile/LocationRulesTest.kt
-index 28a17996e..86df6bf86 100644
+index 28a17996e..361cdc560 100644
 --- a/crates/moqui-mobile/gen/android/app/src/test/java/org/moqui/mobile/LocationRulesTest.kt
 +++ b/crates/moqui-mobile/gen/android/app/src/test/java/org/moqui/mobile/LocationRulesTest.kt
-@@ -15,8 +15,8 @@ class LocationRulesTest {
+@@ -10,13 +10,23 @@ import org.junit.Test
+ 
+ /** The live location service's rules (plans/archive/Location-Sharing.md §3.4, LL3): the interval, the stop rules, the start. */
+ class LocationRulesTest {
++    @Test
++    fun aFixFilterKeepsWhatItAnswersAndAFailingOrMissingFilterKeepsNothing() {
++        val fix = "{\"latitude\":1.0}"
++        assertEquals(fix, LocationRules.filtered(false, null, fix))
++        assertEquals("{\"latitude\":2.0}", LocationRules.filtered(true, { "{\"latitude\":2.0}" }, fix))
++        assertNull(LocationRules.filtered(true, { null }, fix))
++        assertNull(LocationRules.filtered(true, { throw IllegalStateException("broken") }, fix))
++        assertNull(LocationRules.filtered(true, null, fix))
++    }
++
+     @Test
+     fun anExactShareIsAskedEveryFewSecondsMovingAndLessOftenStill() {
          assertEquals(LocationRules.MOVING_MS, LocationRules.intervalMs(false, 5_000L, true))
          assertEquals(LocationRules.STILL_MS, LocationRules.intervalMs(false, 5_000L, false))
          // never under the share's own interval (a server whose min-interval-seconds is longer)
@@ -3229,7 +3319,7 @@ index 28a17996e..86df6bf86 100644
      }
  
      @Test
-@@ -24,8 +24,8 @@ class LocationRulesTest {
+@@ -24,8 +34,8 @@ class LocationRulesTest {
          assertEquals(60_000L, LocationRules.intervalMs(true, 60_000L, true))
          assertEquals(60_000L, LocationRules.intervalMs(true, 60_000L, false))
          // the shortest of the shares sent: an exact one with an approximate one
@@ -3240,7 +3330,7 @@ index 28a17996e..86df6bf86 100644
          assertEquals(LocationRules.STILL_MS, LocationRules.serviceIntervalMs(emptyList(), true))
      }
  
-@@ -95,6 +95,10 @@ class LocationRulesTest {
+@@ -95,6 +105,10 @@ class LocationRulesTest {
          assertEquals(emptyList<String>(), LocationRules.permissionsToAsk(true, true, true, false))
          assertEquals("high", LocationRules.quality(true))
          assertEquals("balanced", LocationRules.quality(false))
@@ -3251,7 +3341,7 @@ index 28a17996e..86df6bf86 100644
      }
  
      @Test
-@@ -201,4 +205,41 @@ class LocationRulesTest {
+@@ -201,4 +215,41 @@ class LocationRulesTest {
          val next = LocationRules.untilFallback(tomorrow, now, utc)
          assertTrue(next, next.endsWith("09:05") && next.length > 5)
      }

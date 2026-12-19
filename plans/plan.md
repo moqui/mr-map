@@ -41,12 +41,12 @@ Short names in the tables:
 | Find a person, invite by guest link | PL: `MemberInviteViewModel.kt` · [Instagram Sharing location](https://mobbin.com/flows/fbac4c83-2a54-43b0-94f3-a38d15240576) | **Works**: `PeopleSearch.spec.js`, StarterPeople | P1 |
 | Pause and resume a share | PL: `LocationSharingManager.kt` | **Works**: StarterPeople "Pause hides a share and Resume asks again" | P1 |
 | Approximate location (about 1 km) | PL: `ApproximateLocationObfuscator.kt` | **Works**: "Approximate · about 1 km" in `people.js`; StarterPeople | P1 |
-| Location history (timeline of a share) | PL: `GetLocationHistoryUseCase.kt` · GM: [Timeline](https://mobbin.com/flows/779aac73-d150-4c01-b923-aed5aea0b8f2) | **Missing** for shares. Private tracks exist (see 2.2) | P1 |
-| Place alerts: arrive and leave | PL: `PlacesActivityProcessor.kt` | **Missing** | P1 |
-| Low-battery alert to friends | PL: `BatteryAlertUploadEngine.kt` | **Missing** | P1 |
-| Privacy zones (hide near home) | PL: `PrivacyZoneObfuscator.kt` | **Missing** | P1 |
-| Ask a friend for their location now | PL: `LocationRequestUseCase.kt` | **Missing** | P1 |
-| Share ETA on a drive | GM: [Sharing trip progress](https://mobbin.com/flows/5f107612-f7c4-4640-b485-1ec3aab495dc) | **Missing** | P1 |
+| Location history (timeline of a share) | PL: `GetLocationHistoryUseCase.kt` · GM: [Timeline](https://mobbin.com/flows/779aac73-d150-4c01-b923-aed5aea0b8f2) | **Works**: `ShareHistory.spec.js` (day path, 5-min stops, never outside the share window), ShareMore "History shows a day's path…", [P1 share check](android-release.md#p1-sharing-on-two-emulators) step 1 | P1 |
+| Place alerts: arrive and leave | PL: `PlacesActivityProcessor.kt` | **Works**: `SharePlaces.spec.js` (circle places, two fixes in a row, no alert from edge jitter), ShareMore "Places…", [P1 share check](android-release.md#p1-sharing-on-two-emulators) step 2 | P1 |
+| Low-battery alert to friends | PL: `BatteryAlertUploadEngine.kt` | **Works**: `SharePlaces.spec.js` "Low battery…" (one alert at 15 %, again only after 30 %), [P1 share check](android-release.md#p1-sharing-on-two-emulators) step 3 | P1 |
+| Privacy zones (hide near home) | PL: `PrivacyZoneObfuscator.kt` | **Works**: `PrivacyZones.spec.js` (server), `LocationRulesTest` (phone filter hook), ShareMore "Privacy zones…", [P1 share check](android-release.md#p1-sharing-on-two-emulators) step 4 | P1 |
+| Ask a friend for their location now | PL: `LocationRequestUseCase.kt` | **Works**: `AskLocation.spec.js`, ShareMore "Ask for location…", [P1 share check](android-release.md#p1-sharing-on-two-emulators) step 5. With the app closed, the answer comes with the next position (no push service in this build) | P1 |
+| Share ETA on a drive | GM: [Sharing trip progress](https://mobbin.com/flows/5f107612-f7c4-4640-b485-1ec3aab495dc) | **Works**: `TripShare.spec.js`, ShareMore "Share ETA from a drive…", [P1 share check](android-release.md#p1-sharing-on-two-emulators) step 6 | P1 |
 | End-to-end encryption | PL: `CryptoFrameworkLibsodium.kt` (libsodium) | **Missing**: the server reads positions | P2 |
 | Several devices per person | PL: `DeactivatePersonalDeviceUseCase.kt` | **Partly**: "My device / Shared device" choice in `people.js` | P2 |
 | Check-in ("I am here") | [Life360 SOS screen](https://mobbin.com/flows/bae08173-c753-4fbb-a50a-dd6f99ae0b9d) | **Partly**: send a fixed point (`MeetAtPlace.spec.js`) | P2 |
