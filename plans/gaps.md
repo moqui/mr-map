@@ -11,7 +11,7 @@ Keep the network off until the trip ends. A server login, blank basemap or missi
 | AskByVoice | Android bundles English dictation for offline place search. | Check recognition on hardware. Verify spoken turns with a locked screen and handle voice commands with confirmation for actions. |
 | ShareWithCircle | Create an invite-only circle, invite, accept, decline, leave and select one audience. The server controls ongoing access. | Verify multiple accounts and background operation. Add pause, battery state and member-change notices. Keep the existing five-minute stale marker. |
 | ReviewHistory and RecordOuting | A saved point can wait for sync. | Record tracks privately without service. Resume after restart. Replay, export and delete locally. Verify retention and account separation. |
-| RaiseSos and WatchPlaces | No verified emergency workflow. | Evaluate arrival rules locally. Distinguish unsent, sent and acknowledged alerts. Never show a queued alert as delivered. Test loss of every transport. |
+| RaiseSos and WatchPlaces | SOS checked on emulators only ([SOS check](android-release.md#sos-on-two-emulators)); place alerts missing. | Evaluate arrival rules locally. Distinguish unsent, sent and acknowledged alerts. Never show a queued alert as delivered. Test loss of every transport. |
 | ChooseStop, Reminders and Contribute | The product scope and analysis describe these tasks. | Add opening hours, filters, trail statistics, trip reminders and queued corrections. Mark time-sensitive information with its source time. |
 
 ## Android distribution

@@ -124,6 +124,85 @@
         ]]></script></actions>
         <default-response type="none"/>
     </transition>
+    <!-- SOS (android/offline/sos.js, SosServices.xml): contacts, start, status, end, seen and incoming. Each answers JSON
+        with its status, or {error: {code, message}}. -->
+    <transition name="sosContacts" method="get" read-only="true" >
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.SosServices.get#SosContacts').parameters({}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map SOS sosContacts failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('SOS could not reach the server. Your texts still go from the phone.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="sosStore" method="post" >
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.SosServices.store#SosContacts').parameters({contacts: p.contacts ?? null, rearm: p.rearm ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map SOS sosStore failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('SOS could not reach the server. Your texts still go from the phone.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="sosStart" method="post" >
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.SosServices.start#Sos').parameters({clientEventId: p.clientEventId ?? null, practice: p.practice ?? null, keys: p.keys ?? null, startedAt: p.startedAt ?? null, latitude: p.latitude ?? null, longitude: p.longitude ?? null, accuracy: p.accuracy ?? null, batteryLevel: p.batteryLevel ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map SOS sosStart failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('SOS could not reach the server. Your texts still go from the phone.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="sosStatus" method="post" >
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.SosServices.get#SosStatus').parameters({sosEventId: p.sosEventId ?? null, clientEventId: p.clientEventId ?? null, texts: p.texts ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map SOS sosStatus failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('SOS could not reach the server. Your texts still go from the phone.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="sosEnd" method="post" >
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.SosServices.end#Sos').parameters({sosEventId: p.sosEventId ?? null, clientEventId: p.clientEventId ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map SOS sosEnd failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('SOS could not reach the server. Your texts still go from the phone.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="sosSeen" method="post" >
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.SosServices.mark#SosSeen').parameters({shareId: p.shareId ?? null}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map SOS sosSeen failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('SOS could not reach the server. Your texts still go from the phone.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
+    <transition name="sosIncoming" method="get" read-only="true" >
+        <actions><script><![CDATA[
+            const p = ec.web.parameters
+            const out = ec.service.sync().name('mr.map.SosServices.find#IncomingSos').parameters({}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map SOS sosIncoming failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('SOS could not reach the server. Your texts still go from the phone.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
     <!-- Driving (android/offline/main.js, MapRoadServices.xml): road info for an area, a report or a vote on one, and
         opt-in anonymous speeds. Each answers JSON with its status, or {error: {code, message}}. -->
     <transition name="roadInfo" method="get" read-only="true">

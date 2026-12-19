@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SOS (plans/initial-design.md §5.5, plans/plan.md 2.1): the person's emergency contacts, the armed share, and each SOS
+    with who was told by which channel. Only the owner reads them (SosServices.xml); a linked contact sees only that an
+    SOS reached them, through the share. -->
+<entities xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-entity-definition.xsd">
+    <!-- One emergency contact of a person: a name and a phone number (required, for the text), an email, and the
+        contact's own account when they have one (linkedUserId), who then also gets the share and a push. At most 10. -->
+    <entity entity-name="SosContact" package="mr.map" cache="never">
+        <field name="contactId" type="id" is-pk="true"/>
+        <field name="ownerUserId" type="id" not-null="true"/>
+        <field name="contactKey" type="text-short"><description>The phone's own key of the contact, so the phone and the
+            server name the same row</description></field>
+        <field name="sequenceNum" type="number-integer"/>
+        <field name="contactName" type="text-medium"/>
+        <field name="phone" type="text-short"/>
+        <field name="email" type="text-medium"/>
+        <field name="linkedUserId" type="id"><description>The contact's account: chosen by the owner, or matched by the
+            account's email address</description></field>
+        <field name="createdDate" type="date-time"/>
+        <relationship type="one" title="Owner" related="moqui.security.UserAccount"><key-map field-name="ownerUserId" related="userId"/></relationship>
+        <relationship type="one" title="Linked" related="moqui.security.UserAccount"><key-map field-name="linkedUserId" related="userId"/></relationship>
+        <index name="MAP_SOS_CONTACT_OWNER"><index-field name="ownerUserId"/></index>
+        <index name="MAP_SOS_CONTACT_LINKED"><index-field name="linkedUserId"/></index>
+    </entity>
+    <!-- The armed share of a person: made when they save their contacts, an ongoing share with one guest link and no
+        position and no reader until an SOS. The phone keeps the link for the first text, so that text has the live link
+        with no data. -->
+    <entity entity-name="SosArm" package="mr.map" cache="never">
+        <field name="ownerUserId" type="id" is-pk="true"/>
+        <field name="shareId" type="id"/>
+        <field name="armedDate" type="date-time"/>
+    </entity>
+    <!-- One SOS or practice: its start on the phone, when the server got it (late when the phone had no data), its end,
+        its share and first position. clientEventId is the phone's own ID, so a start sent again from the phone's
+        queue makes no second event. -->
+    <entity entity-name="SosEvent" package="mr.map" cache="never">
+        <field name="sosEventId" type="id" is-pk="true"/>
+        <field name="ownerUserId" type="id" not-null="true"/>
+        <field name="clientEventId" type="text-short"/>
+        <field name="practice" type="text-indicator"/>
+        <field name="shareId" type="id"/>
+        <field name="startedDate" type="date-time"><description>On the phone, when the hold ended</description></field>
+        <field name="receivedDate" type="date-time"/>
+        <field name="endedDate" type="date-time"/>
+        <field name="latitude" type="number-decimal"/>
+        <field name="longitude" type="number-decimal"/>
+        <field name="accuracy" type="number-decimal"/>
+        <field name="batteryLevel" type="number-integer"/>
+        <index name="MAP_SOS_EVENT_OWNER"><index-field name="ownerUserId"/><index-field name="clientEventId"/></index>
+        <index name="MAP_SOS_EVENT_SHARE"><index-field name="shareId"/></index>
+    </entity>
+    <!-- Who was told and how: a text from the phone (its state as the phone reported it), and for a contact with an
+        account, the share and a push; seen when they opened it. A guest's seen is the guest link's last view. -->
+    <entity entity-name="SosDelivery" package="mr.map" cache="never">
+        <field name="sosEventId" type="id" is-pk="true"/>
+        <field name="contactId" type="id" is-pk="true"/>
+        <field name="contactName" type="text-medium"/>
+        <field name="linkedUserId" type="id"/>
+        <field name="textState" type="text-short"><description>queued, sent, failed, delivered or composer, as the phone
+            last reported it</description></field>
+        <field name="textDate" type="date-time"/>
+        <field name="pushedDate" type="date-time"/>
+        <field name="seenDate" type="date-time"/>
+        <relationship type="one" related="mr.map.SosEvent"/>
+        <index name="MAP_SOS_DELIVERY_USER"><index-field name="linkedUserId"/></index>
+    </entity>
+</entities>

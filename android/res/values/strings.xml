@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MR Map's words over the shell's. The sharing notification's SOS button opens the SOS hold screen (MapSos.kt). -->
+<resources>
+    <string name="location_notification_action" translatable="false">SOS</string>
+</resources>

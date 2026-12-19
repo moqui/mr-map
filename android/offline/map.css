@@ -197,3 +197,10 @@
 #field .speedo .limit.us small {font-size:8px;margin:0 0 2px;color:#111;text-align:center;font-weight:700}
 #field .speedo .limit.us b {font-size:22px}
 #field.driving .notice {bottom:calc(100% + 110px)}
+/* SOS (sos.js): the button that opens the hold screen, on the map rail and in the SOS sheet */
+#field .rail .sos-rail {background:#c62828;color:#fff;font-weight:800;font-size:15px;letter-spacing:.5px}
+#field .sos-sheet .sos-hold {display:block;margin:6px auto 10px;width:150px;height:150px;border-radius:50%;border:0;background:#c62828;color:#fff;font-size:34px;font-weight:800;letter-spacing:1px;box-shadow:0 4px 14px #c6282855}
+#field .friend-sos {color:#c62828;font-weight:700}
+#field .friend-pin.sos-pin {background:#c62828;color:#fff}
+#field .sos-sheet .sos-actions {display:flex;flex-wrap:wrap;gap:8px;margin:2px 0 8px}
+#field .sos-sheet .sos-call {background:#c62828;border-color:#c62828}

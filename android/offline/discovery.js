@@ -60,7 +60,7 @@ window.discovery=(()=>{
     }
     function trafficStatus(route, trip){
         if(trip.trafficAt && coverage(route)!=="Estimated without live traffic")
-            return coverage(route)+" · "+new Date(trip.trafficAt).toLocaleTimeString();
+            return coverage(route)+" · "+new Date(trip.trafficAt).toLocaleTimeString([], {hour:"numeric",minute:"2-digit",hour12:window.mapClockHour12?.()});
         return "Estimated without live traffic · "+(trip.trafficNote||"No traffic data");
     }
     function provider(value){

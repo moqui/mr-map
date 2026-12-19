@@ -28,6 +28,7 @@ import kotlin.concurrent.thread
 /** Only the local top-level page can start a single, bounded search. */
 internal class ShellExtension(private val activity: MainActivity) : DefaultLifecycleObserver {
     private val main = Handler(Looper.getMainLooper())
+    private val sos = MapSos(activity)
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var current: Request? = null
     private var asking = false
@@ -85,6 +86,7 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         TransferControl.attach(view,activity)
         GuideControl.attach(view,activity)
+        sos.attach(view)
         WebViewCompat.addWebMessageListener(view, "localDirections", setOf("http://moqui-shell.localhost")) {
             _, message, _, top, reply ->
             if (!top) return@addWebMessageListener

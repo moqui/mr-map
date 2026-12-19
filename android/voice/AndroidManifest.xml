@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MR Map's own manifest entries, merged into the shell's (MOQUI_ANDROID_EXTENSION/AndroidManifest.xml). SOS
+    (MapSos.kt): SEND_SMS, asked only in SOS setup after the app says why, so texts go with no data; the SOS service
+    while an SOS runs, and the texts' sent and delivery reports. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <application>
+        <service android:name="org.moqui.mobile.SosService" android:exported="false" android:stopWithTask="false"
+            android:foregroundServiceType="location|shortService" />
+        <receiver android:name="org.moqui.mobile.SosSms" android:exported="false" />
+        <receiver android:name="org.moqui.mobile.SosBoot" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

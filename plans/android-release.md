@@ -152,3 +152,20 @@ A release build takes plain http to no server. Give the test server a certificat
 
 Airplane mode alone does not cut `adb reverse`: an open connection keeps sending. Stop the server for step 3.
 The emulator has no significant motion sensor and no network location. Step 2 also checks that a still phone without them sends again when it moves.
+
+## SOS on two emulators
+
+Use the test server and the two emulators of the sharing check, two synthetic accounts and emulator numbers only.
+Never text a real number. The sender's contacts: the friend's emulator (with an account) and one more emulator number (text only).
+Check the texts in the friend's message app and in the sender's sent texts (`content://sms/sent`).
+
+| Step | Check |
+| --- | --- |
+| 1 | Hold SOS for 3 s with the network on. Both contacts get the text with the map link, the time and the battery. The friend sees the SOS share and the trail. The sender's screen shows sent, and seen when the friend opens it. |
+| 2 | Turn off Wi-Fi and mobile data (`adb shell svc wifi disable`, `svc data disable`) and stop the server, then hold SOS. The texts still go over the cell network. The screen says the server is not reached yet. Start the server and turn data on: the SOS goes from the queue. |
+| 3 | Practice to one picked contact. Only that contact gets the "TEST, not an emergency" text. |
+| 4 | I am safe. Every contact gets "I am safe". The friend's list drops the share. |
+| 5 | A short tap on the hold button sends nothing. |
+
+Airplane mode also turns off the cell radio, so no text can go: say so, and use the emergency call.
+Delivery reports depend on the network: the emulator's modem may give none, and then the screen stays at "sent".

@@ -15,6 +15,8 @@ awk '/MemAvailable:/ {avail=$2} /SwapTotal:/ {total=$2} /SwapFree:/ {left=$2}
 }
 : "${MOQUI_ANDROID_KEYSTORE:?Configure Android release signing before building.}"
 export MOQUI_ANDROID_APP_ID=org.moqui.map MOQUI_ANDROID_APP_LABEL="MR Map"
+# no calls in this app: the microphone is asked only by voice search, when the person taps it
+export MOQUI_ANDROID_CALLS=false
 export MOQUI_ANDROID_RES="$directory/res"
 export MOQUI_ANDROID_EXTENSION="$HOME/.cache/mr-map-android/voice"
 "$directory/voice/prepare" "$MOQUI_ANDROID_EXTENSION"

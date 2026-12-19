@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SOS (Sos.js, plans/initial-design.md §5.5): contacts, the armed share, start, status, end and seen. Only the owner
+    reads an SOS; each answers {status, body} or {status, error: {code, message}}, sent as JSON by the Map screen. -->
+<services xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-service-definition.xsd">
+    <service verb="get" noun="SosContacts" allow-remote="false">
+        <description>The person's emergency contacts, the armed share and an SOS still on.</description>
+        <in-parameters></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Sos.js').execute('contacts', context))</script></actions>
+    </service>
+    <service verb="store" noun="SosContacts" allow-remote="false">
+        <description>Replace the person's emergency contacts (contacts: JSON [{key, name, phone, email, linkedUserId}], at most 10), match accounts by email, and arm SOS (an ongoing share with one guest link and no reader; its linkUrl answered once).</description>
+        <in-parameters><parameter name="contacts"/><parameter name="rearm"><description>true: the phone has no usable live link; a new armed share replaces the old one, never during an SOS</description></parameter></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Sos.js').execute('storeContacts', context))</script></actions>
+    </service>
+    <service verb="start" noun="Sos" allow-remote="false">
+        <description>An SOS or a practice from the phone, once per clientEventId: the armed share gets each linked contact and the purpose SOS, and they get a push. Practice: only a TEST push to the chosen contacts (keys: JSON list).</description>
+        <in-parameters><parameter name="clientEventId"/><parameter name="practice"/><parameter name="keys"/><parameter name="startedAt"/><parameter name="latitude"/><parameter name="longitude"/><parameter name="accuracy"/><parameter name="batteryLevel"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Sos.js').execute('start', context))</script></actions>
+    </service>
+    <service verb="get" noun="SosStatus" allow-remote="false">
+        <description>The owner's SOS: each contact's text state (texts: JSON {key: state} from the phone), push and seen.</description>
+        <in-parameters><parameter name="sosEventId"/><parameter name="clientEventId"/><parameter name="texts"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Sos.js').execute('status', context))</script></actions>
+    </service>
+    <service verb="end" noun="Sos" allow-remote="false">
+        <description>The owner ends the SOS: the share stops, linked contacts are told, and SOS arms again.</description>
+        <in-parameters><parameter name="sosEventId"/><parameter name="clientEventId"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Sos.js').execute('end', context))</script></actions>
+    </service>
+    <service verb="mark" noun="SosSeen" allow-remote="false">
+        <description>A linked contact opened an SOS share.</description>
+        <in-parameters><parameter name="shareId"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Sos.js').execute('seen', context))</script></actions>
+    </service>
+    <service verb="find" noun="IncomingSos" allow-remote="false">
+        <description>The SOS shares that reached the caller as a linked contact.</description>
+        <in-parameters></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/Sos.js').execute('incoming', context))</script></actions>
+    </service>
+</services>

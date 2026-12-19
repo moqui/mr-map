@@ -121,6 +121,7 @@
             return;
         }
         $("canvas").style.transform="";
+        if(stream && $("#suggested"))suggestRegion();
         const dpr=Math.min(2,window.devicePixelRatio||1);
         // The canvas is taller than the screen while driving (tilted, the horizon above the top), so draw at its size.
         width=canvas0().clientWidth||field.clientWidth;height=canvas0().clientHeight||field.clientHeight;
@@ -493,7 +494,7 @@
         const subtitle=recording?(on?"Recording":"Paused")+" · "+activeTrack.length+" points · "+metres(trackLength(activeTrack)):
             "Your track stays on this device";
         const rows=savedTracks.map((t,i)=>'<button class="item" data-act="trk-'+i+'">'+icon("timeline")+'<span>'+
-            escape(t.name+" · "+new Date(Number(t.id)).toLocaleString())+'<small>'+metres(t.metres||0)+" · "+t.points+" points</small></span></button>").join("");
+            escape(t.name+" · "+new Date(Number(t.id)).toLocaleString([], {hour12:window.mapClockHour12?.()}))+'<small>'+metres(t.metres||0)+" · "+t.points+" points</small></span></button>").join("");
         panel("Track recording",subtitle,
             (recording?(on?button("trk-pause","pause","Pause"):button("trk-resume","play_arrow","Resume","primary"))+button("trk-finish","stop","Finish"):
                 button("trk-start","fiber_manual_record","Start recording","primary"))+
@@ -695,7 +696,7 @@
         back:"u_turn_left",start:"navigation",end:"flag"};
     const seconds=r=>r.seconds??r.metres/1.25;
     const duration=s=>s<3600?Math.max(1,Math.round(s/60))+" min":Math.floor(s/3600)+" h "+Math.round(s%3600/60)+" min";
-    const clock=s=>new Date(Date.now()+s*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
+    const clock=s=>new Date(Date.now()+s*1000).toLocaleTimeString([],{hour:"numeric",minute:"2-digit",hour12:window.mapClockHour12?.()});
     function startTrip(route){
         trip={from,to:picked,stops:[],mode:"walk",routes:{walk:{...route,mode:"walk"}},graph:null,state:{drive:"…",bike:"…"}};
         itinerary=trip.routes.walk;
@@ -1594,7 +1595,7 @@
             title==="Destination history"?button("erase","delete","Clear history"):"";
         panel(title,title==="Destination history"?"On this device · "+regionName:items.length?"Choose a point to see it on the map":"No matches in "+regionName,controls,items.map((p,i)=>
             '<button class="item" data-act="pick'+i+'">'+icon(p.kind==="Address"?"home_pin":"location_on")+'<span>'+escape(p.name)+
-            '<small>'+escape((p.note?p.note+" · ":"")+p.kind)+" · "+coord(p.point)+(p.usedAt?" · "+new Date(p.usedAt).toLocaleString():"")+'</small></span></button>').join(""));
+            '<small>'+escape((p.note?p.note+" · ":"")+p.kind)+" · "+coord(p.point)+(p.usedAt?" · "+new Date(p.usedAt).toLocaleString([], {hour12:window.mapClockHour12?.()}):"")+'</small></span></button>').join(""));
     }
     const bundled=[
         {id:"",name:"Central Florence",bounds:[11.245,43.765,11.265,43.78],aliases:["florence","firenze","central florence","italy","italia"]},
@@ -2367,6 +2368,7 @@
         if(!tracking && key!=="voice-test" && !key.startsWith("play-"))walkGuide.silence();
         if(!["route-gps","get-walk"].includes(key))locationRequest++;
         if(key.startsWith("person-"))return people?.handle(key.slice(7));
+        if(key.startsWith("sos-")){if(key==="sos-open"){tab="people";$("input")?.blur();field.classList.add("people-open");}return sos?.handle(key.slice(4));}
         if(/^(alt-|avoid-|along|alongpick-|send-|rep-yes-|rep-no-)/.test(key) || ["add-stop","report","back-drive","overview","recenter","take-faster","skip-faster","retry-drive","arrive-parking","drive-start","drive-notify"].includes(key))return driveAction(key);
         if(key==="close" && field.classList.contains("people-open"))return explore();
         if(outside && key==="saved")leaveOverview();
@@ -2561,6 +2563,8 @@
         focus(lat,lon){leaveOverview();center=project(lat,lon);zoom=.38;moved=true;render();},
         directions(lat,lon,label){window.walkToSharedPoint({lat,lon,label});}
     });
+    // SOS (sos.js): the rail's button and People's, with the native hold screen, texts and states (MapSos.kt)
+    const sos=window.mapSosPage?.({field,panel,escape,button,render});
     function openAccount(){
         if(!people || !$(".content"))return toast("People is unavailable.");
         tab="people";$("input")?.blur();return people.open();
@@ -2979,6 +2983,45 @@
             }
         }finally{job=null;}
     }
+    // "On this map": the catalog region of the area shown, the part of the map above the sheet. It follows the map
+    // when it moves. Region boxes overlap, so the smallest box that holds the point names it.
+    let suggestedAt="";
+    function shownPoint(){
+        const sheet=$(".content")?.getBoundingClientRect?.(),top=field.getBoundingClientRect().top;
+        const bottom=sheet && sheet.top>top+80 && sheet.top-top<height?sheet.top-top:height;
+        return degrees(world(width/2,bottom/2));
+    }
+    function suggestRegion(){
+        const out=$("#suggested");
+        if(!out)return;
+        const [lat,lon]=shownPoint();
+        const key=lat.toFixed(2)+","+lon.toFixed(2);
+        if(key===suggestedAt)return;
+        suggestedAt=key;
+        loadCatalog().then(root=>{
+            if(!out.isConnected || suggestedAt!==key)return;
+            const choices=[];
+            const area=b=>(b[2]-b[0])*(b[3]-b[1]);
+            function visit(node,path){
+                if(node.children)for(const child of node.children)visit(child,[...path,node]);
+                else{
+                    const [w,s,e,n]=node.bounds;
+                    if(lon>=w && lon<=e && lat>=s && lat<=n)choices.push({node,path});
+                }
+            }
+            visit(root,[]);
+            choices.sort((a,b)=>area(a.node.bounds)-area(b.node.bounds));
+            const seen=new Set();
+            out.replaceChildren();
+            for(const {node,path} of choices){
+                const group=path.length>1?path.at(-1):node;
+                if(seen.has(group))continue;
+                seen.add(group);
+                out.append(sectionRow(group.name,"On this map · "+(group===node?"Download":node.name),
+                    ()=>sectionMenu(group,group===node?path:path.slice(0,-1))));
+            }
+        }).catch(()=>{});
+    }
     async function regions(){
         tab="explore";
         panel("Offline maps",job?transfer:"Choose a country, region or city","",
@@ -3018,27 +3061,8 @@
                 if(!matches.childElementCount)matches.textContent="No name found. Choose a section on the map.";
             }catch(_){matches.textContent="Region list unavailable. Choose a section on the map.";}
         };
-        if(stream)loadCatalog().then(root=>{
-            if(!target.isConnected)return;
-            const [lat,lon]=degrees(center);
-            const choices=[];
-            function visit(node,path){
-                if(node.children)for(const child of node.children)visit(child,[...path,node]);
-                else{
-                    const [w,s,e,n]=node.bounds;
-                    if(lon>=w && lon<=e && lat>=s && lat<=n)choices.push({node,path});
-                }
-            }
-            visit(root,[]);
-            const seen=new Set();
-            for(const {node,path} of choices){
-                const group=path.length>1?path.at(-1):node;
-                if(seen.has(group))continue;
-                seen.add(group);
-                $("#suggested").append(sectionRow(group.name,"On this map · "+(group===node?"Download":node.name),
-                    ()=>sectionMenu(group,group===node?path:path.slice(0,-1))));
-            }
-        }).catch(()=>{});
+        suggestedAt="";
+        if(stream)suggestRegion();
         if(stream)streetStream.sections().then(items=>{
             for(const item of items)target.prepend(sectionRow(item.name,streetStream.complete(item)?(item.elevation===false?"Offline road map · ":"Offline map with elevation · ")+((item.bytes+(item.dem?.bytes||0))/1048576).toFixed(1)+" MB":
                 item.done===item.total && !item.dem?"Offline map · "+(item.bytes/1048576).toFixed(1)+" MB · Add elevation":"Paused · Resume",
@@ -3136,7 +3160,7 @@
             button("find-Coffee","local_cafe","Coffee")+button("find-Grocery","local_grocery_store","Grocery")+button("find-Parking","local_parking","Parking")+
             button("find-EV charging","ev_station","EV charging")+button("find-Trails","hiking","Trails")+button("find-Water","water_drop","Water")+button("hike","route","Plan hike")+button("track","fiber_manual_record","Record")+button("find-Hot springs","hot_tub","Hot springs")+button("find-Museum","museum","Museums")+'</div></div>'+
             button("near-center","refresh","Search this area","area-refresh")+
-            '<aside class="rail">'+button("gps","my_location","Locate","round",false)+button("plus","add","Zoom in","round",false)+button("minus","remove","Zoom out","round",false)+button("home","center_focus_strong","Reset","round",false)+'</aside>'+
+            '<aside class="rail">'+button("gps","my_location","Locate","round",false)+button("plus","add","Zoom in","round",false)+button("minus","remove","Zoom out","round",false)+button("home","center_focus_strong","Reset","round",false)+(sos?.available?'<button type="button" class="round sos-rail" aria-label="SOS" data-act="sos-open">SOS</button>':"")+'</aside>'+
             '<section class="panel"><div class="ruler"></div><span class="tile-state" hidden></span><div class="credit">© OpenStreetMap contributors · Overture · ANNCSU</div><div class="notice" role="status"></div><div class="alert" role="alert" hidden></div><button type="button" class="sheet-grip" aria-label="Show list" aria-expanded="false"><span></span></button><div class="content"></div><nav>'+
             button("explore","explore","Explore")+button("saved","bookmarks","Saved")+'<button type="button" data-act="people">'+icon("group")+'<span id="people-status">People</span></button></nav></section>';
         $("canvas").setAttribute("aria-label","Street map of "+regionName);
@@ -3167,6 +3191,7 @@
         if(people && sessionStorage.getItem("map.return.people")==="yes")tab="people";
         else locate(true);
         people?.boot();
+        sos?.boot();
         connectTransfers();
         // With the Android guidance service, guidance and recording go on with the map hidden or the screen locked.
         document.addEventListener("visibilitychange",()=>{

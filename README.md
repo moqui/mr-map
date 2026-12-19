@@ -56,7 +56,24 @@ Positions come every 10 s while you move and every 5 min while the phone is stil
 Open **People → Circles** to create a circle, invite a person, accept or decline an invitation, and leave a circle.
 Joining a circle keeps your location private. A member who leaves no longer sees the circle's positions.
 Selecting a shared position keeps directions on the same map. Shared positions stay out of destination history.
-Emergency delivery is unverified. Driving was checked on an emulator only (see [drive UX](plans/drive-ux.md)).
+Driving was checked on an emulator only (see [drive UX](plans/drive-ux.md)).
+
+## SOS
+
+Tap **SOS** on the map, or **People → SOS**. Add up to 10 emergency contacts from your phone's contacts or by typing a name, a phone number and an optional email.
+A contact whose email matches an account on your server is linked. That contact also sees your SOS in MR Map, with your trail.
+Tap **Allow texts** so the texts go by themselves. Without it, the message app opens with every number and you tap Send.
+To send an SOS, tap **SOS** and hold the red button for 3 seconds. A countdown shows. Lift your finger or tap **Cancel** to stop. A short tap sends nothing.
+While you share your location, the sharing notification has an **SOS** button. It opens the same hold screen, also on the lock screen.
+On SOS the phone does these steps. A failure in one step never stops the next:
+1. A text to every contact: "SOS from your name", a map link with latitude, longitude and accuracy, the time and the battery. The texts need no data and no server.
+2. Your server gets the SOS: your exact position and trail go to each linked contact, with a push. Contacts without an account get the live link in the text. With no data, this step waits on the phone and goes when the data comes back.
+3. Your position goes again by text every 5 minutes, if you chose that in **Emergency contacts**.
+4. **Call** dials the local emergency number.
+The SOS screen shows each contact's state: waiting to send, sent, delivered (only with the network's delivery report), and seen (opened in MR Map, or your live link opened).
+**Practice** sends a text that starts with "TEST, not an emergency" to the contacts you pick.
+**I am safe** sends "I am safe" to every contact and ends the share.
+See the [SOS check](plans/android-release.md#sos-on-two-emulators).
 See the [coverage review](plans/gaps.md) and [HEMP scenarios](hemp/scenario/).
 
 On launch, Android requests a fresh location while the app is in use. Allow precise location for walking.

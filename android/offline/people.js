@@ -3,9 +3,13 @@
 window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=window.moquiDesktop,
     invoke=(command,args)=>window.__TAURI_INTERNALS__.invoke(command,args),request=window.fetch.bind(window)})=>{
     const $=selector=>field.querySelector(selector);
-    const label=share=>share.ownerName||share.label||"Shared location";
+    const label=share=>(share.purposeText==="SOS"?"SOS · ":"")+(share.ownerName||share.label||"Shared location");
     const audience=share=>(share.audience||[]).map(person=>person.name).filter(Boolean).join(", ")||"No current recipients";
-    const time=end=>new Date(Number(end)).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit"});
+    const time=end=>new Date(Number(end)).toLocaleString(undefined,{month:"short",day:"numeric",hour:"numeric",minute:"2-digit",hour12:window.mapClockHour12?.()});
+    // SOS (sos.js): the armed share waits with no reader and no position, so it is not a share to list; an SOS share is
+    // marked, for its owner and for the contacts who see it
+    const armed=share=>/^SOS ready/.test(share?.purposeText||"");
+    const isSos=share=>share?.purposeText==="SOS";
     const ends=share=>share.ongoing?"Until stopped":"Until "+time(share.thruDate);
     const live=share=>share.ongoing || Number(share.thruDate)>Date.now();
     const precision=approximate=>approximate?"Approximate · about 1 km":"Exact";
@@ -81,7 +85,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         if(note===NOTIFICATIONS_OFF)html+=action("notifications","notifications","Turn on notifications");
         for(const [i,s] of mine.entries()){
             if(!live(s))continue;
-            html+='<div class="share-line"><span>'+escape(audience(s))+'<small>'+escape(precision(s.approximate)+" · "+ends(s))+
+            html+='<div class="share-line"><span>'+(isSos(s)?'<b class="friend-sos">SOS · </b>':"")+escape(audience(s))+'<small>'+escape(precision(s.approximate)+" · "+ends(s))+
                 '</small><small>'+escape(active.includes(s.shareId)?"Sending from this phone":age(s))+'</small>'+
                 (waiting[s.shareId]>0?'<small role="status">'+escape(waitingText(waiting[s.shareId]))+'</small>':"")+'</span>'+
                 (load("sent")[s.shareId]?action("pause-"+i,"pause","Pause"):"")+
@@ -98,10 +102,11 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         if(!peers.length)html+='<small>'+(unknown?"Refresh to check for updates.":"People who share with you will appear here.")+'</small>';
         for(const [i,s] of theirs.entries()){
             if(!live(s))continue;
-            html+='<button class="item" data-act="person-view-'+i+'"><span class="person-avatar">'+escape(label(s).slice(0,1))+
-                '</span><span>'+escape(label(s))+'<small>'+escape(age(s)+battery(s)+" · "+precision(s.approximate)+" · "+ends(s))+'</small></span></button>';
+            html+='<button class="item" data-act="person-view-'+i+'"><span class="person-avatar">'+escape((s.ownerName||s.label||"S").slice(0,1))+
+                '</span><span'+(isSos(s)?' class="friend-sos"':"")+'>'+escape(label(s))+'<small>'+escape(age(s)+battery(s)+" · "+precision(s.approximate)+" · "+ends(s))+'</small></span></button>';
         }
-        html+=action("home","refresh","Refresh")+action("circles","groups","Circles")+action("account","manage_accounts","Account");
+        html+=action("home","refresh","Refresh")+action("circles","groups","Circles")+action("account","manage_accounts","Account")+
+            (window.mapSos?'<button type="button" data-act="sos-open" aria-label="SOS">'+'<span class="icon" aria-hidden="true">sos</span>SOS</button>':"");
         show("People",status,action("choose","share_location","Share my location","primary"),html);
     }
     async function refresh(note=""){
@@ -112,7 +117,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
             const [json,sending]=await Promise.all([api("locationShares"),invoke("location_share_status",{}).catch(()=>[])]);
             if(token!==refreshId)return;
             if(!Array.isArray(json.locationShares))throw Error();
-            if(!json.mineFailed)mine=json.locationShares.filter(s=>s.role==="owner" && live(s));
+            if(!json.mineFailed)mine=json.locationShares.filter(s=>s.role==="owner" && live(s) && !armed(s));
             theirs=json.theirsFailed?[]:json.locationShares.filter(s=>s.role==="viewer" && live(s));
             readAt=Date.now();unknown=!!(json.failed||json.mineFailed||json.theirsFailed);
             active=Array.isArray(sending)?sending:[];
@@ -366,6 +371,9 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         if(target?.shareId!==share.shareId)trail=[];
         target=share;view="detail";
         if(center && point(share))focus(share.latest.latitude,share.latest.longitude);
+        // an SOS that reached this person: seen, for its owner's screen
+        if(center && isSos(share))request("/apps/Map/sosSeen",{method:"POST",cache:"no-store",body:new URLSearchParams({shareId:share.shareId}),
+            headers:{Accept:"application/json","X-Requested-With":"XMLHttpRequest"}}).catch(()=>{});
         show(label(share),age(share)+battery(share)+" · "+precision(share.approximate)+" · "+ends(share),
             (point(share)?action("directions","directions_walk","Directions","primary"):"")+back(),
             trail.length>1?'<small>Path: '+trail.length+' positions since '+escape(time(trail[0].observedDate))+'</small>':"");
@@ -548,7 +556,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
             const pin=document.createElement("button");
             pin.className="friend-pin";pin.dataset.act="person-view-"+i;
             pin.setAttribute("aria-label",label(s)+" · "+age(s));
-            pin.textContent=label(s).slice(0,1);pin.style.left=x+"px";pin.style.top=y+"px";pins.append(pin);
+            pin.textContent=(s.ownerName||s.label||"S").slice(0,1);if(isSos(s))pin.classList.add("sos-pin");pin.style.left=x+"px";pin.style.top=y+"px";pins.append(pin);
         }
     }
     async function boot(){
