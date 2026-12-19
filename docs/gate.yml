@@ -1,0 +1,106 @@
+# The gate: one required check for the default branch ruleset (docs/ruleset.json).
+# Each job runs tests that need no secrets, no emulator and no Android build.
+# No retries: a test that fails once fails the gate.
+name: gate
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lock:
+    name: lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - name: Lock hook refuses locked paths
+        run: node --test test/lock/lock.test.mjs
+      - name: Lock test fails when the hook allows everything
+        run: |
+          stub="$RUNNER_TEMP/allow-all.mjs"
+          echo 'process.exit(0)' > "$stub"
+          if LOCK_HOOK="$stub" node --test test/lock/lock.test.mjs > "$RUNNER_TEMP/disabled.log" 2>&1; then
+            echo "::error::The lock test passed with a hook that allows everything."
+            exit 1
+          fi
+          echo "The lock test fails when the hook is disabled, as it must."
+
+  report:
+    name: report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Report contract on the host JVM
+        env:
+          JSON_JAR_URL: https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          JSON_JAR_SHA256: 3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
+        run: |
+          set -eu
+          export ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          export JSON_JAR="$RUNNER_TEMP/json.jar"
+          test -f "$ANDROID_JAR"
+          curl -fsSL "$JSON_JAR_URL" -o "$JSON_JAR"
+          echo "$JSON_JAR_SHA256  $JSON_JAR" | sha256sum --check
+          if [ -f tests/report/run.sh ]; then
+            sh tests/report/run.sh
+            exit 0
+          fi
+          out=$(mktemp -d)
+          awk -v f='+++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java' '/^diff --git /{on=0} on&&/^\+/{print substr($0,2)} $0==f{getline;on=1}' android-release/framework.patch > "$out/IssueReport.java"
+          javac --release 8 -nowarn -cp "$JSON_JAR:$ANDROID_JAR" -d "$out" "$out/IssueReport.java" tests/report/ReportContract.java
+          java -cp "$JSON_JAR:$ANDROID_JAR:$out" org.moqui.mobile.ReportContract
+
+  discovery:
+    name: discovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+      - run: node --test test/discovery.test.cjs
+
+  models:
+    name: models
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: bash test/models.sh
+
+  gate:
+    name: gate
+    if: ${{ always() }}
+    needs: [lock, report, discovery, models]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'all(to_entries[]; .value.result == "success")' > /dev/null

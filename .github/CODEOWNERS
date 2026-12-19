@@ -1,0 +1,11 @@
+# Locked paths. A change to one of them needs the owner's review.
+# Keep this list the same as "Locked behavior" in AGENTS.md and .claude/hooks/lock.mjs.
+/test/journeys/ @acetousk
+/test/surface/ @acetousk
+/test/contracts/ @acetousk
+/test/budget* @acetousk
+/test/lock/ @acetousk
+/.github/ @acetousk
+/.claude/settings.json @acetousk
+/.claude/hooks/ @acetousk
+CODEOWNERS @acetousk
