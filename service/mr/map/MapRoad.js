@@ -11,12 +11,19 @@
  * trip is stored, only the count and the sum per segment and 5-minute bucket. A segment's speed is published only
  * from 3 samples in the last 30 minutes.
  *
+ * Speed cameras. OpenStreetMap maps fixed cameras as highway=speed_camera nodes (Organic Maps warns of the same
+ * data, speed_camera_manager.cpp). The server keeps them by z10 web map tile (MapCameraTile): roadInfo answers the
+ * cameras of the Ready tiles in its area as feed reports of type camera and marks missing tiles Pending; the fill job
+ * reads Pending tiles from an Overpass API, one at a time. Only the server reads the source.
+ *
  * Feeds. Each enabled MapIncidentSource is read when its poll time is due: WZDx GeoJSON, the UDOT Traffic API or a
  * 511 API of the same shape. Its key is read from the property its keyName names; with no key set, a source that
  * needs one is skipped and its status says so. One source that fails is logged and the others go on.
  */
 const REPORT = "mr.map.MapRoadReport", VOTE = "mr.map.MapRoadReportVote", SPEED = "mr.map.MapRoadSpeed", SOURCE = "mr.map.MapIncidentSource"
-const USAGE = "mr.map.MapProviderUsage"
+const USAGE = "mr.map.MapProviderUsage", CAMERA_TILE = "mr.map.MapCameraTile"
+const CZ = 10, CN = 2 ** CZ, CAMERA_REFRESH = 30 * 86400000, CAMERA_RETRY = 86400000
+const CAMERA_ATTRIBUTION = "Speed cameras © OpenStreetMap contributors"
 const TYPES = {police: 30, crash: 60, hazard: 60, camera: 120, closure: 720}
 const BUCKET = 5 * 60000, WINDOW = 30 * 60000, MIN_SAMPLES = 3
 const find = (n, p) => ec.entity.find(n).condition(p || {})
@@ -104,8 +111,116 @@ const publicReport = (r, now) => ({id: r.reportId, type: r.reportType, lat: num(
     ageMinutes: Math.max(0, Math.round((now - time(r.createdDate)) / 60000)), confirmations: num(r.confirmCount) || 0,
     description: r.description || null})
 
+// The z10 tiles "10/x/y" that cover an area, at most `max`, those nearest the route points (or the center) first.
+function cameraTileKeys(w, s, e, n, route, max = 24) {
+    const tx = v => Math.max(0, Math.min(CN - 1, Math.floor((v + 180) / 360 * CN)))
+    const ty = v => Math.max(0, Math.min(CN - 1, Math.floor((1 - Math.asinh(Math.tan(Math.max(-85.05, Math.min(85.05, v)) * Math.PI / 180)) / Math.PI) / 2 * CN)))
+    const keys = new Map()
+    const add = (x, y, rank) => { const k = CZ + "/" + x + "/" + y; if (!keys.has(k) || keys.get(k) > rank) keys.set(k, rank) }
+    if (route?.length) for (const [i, q] of route.entries()) { if (q[1] >= w && q[1] <= e && q[0] >= s && q[0] <= n) add(tx(q[1]), ty(q[0]), i) }
+    else {
+        const cx = (tx(w) + tx(e)) / 2, cy = (ty(n) + ty(s)) / 2
+        for (let x = tx(w); x <= tx(e); x++) for (let y = ty(n); y <= ty(s); y++) add(x, y, Math.hypot(x - cx, y - cy))
+    }
+    return [...keys].sort((a, b) => a[1] - b[1]).slice(0, max).map(([k]) => k)
+}
+// The bounds of a z10 tile: [west, south, east, north].
+function cameraTileBounds(key) {
+    const [, x, y] = String(key).split("/").map(Number)
+    const lon = v => v / CN * 360 - 180, lat = v => Math.atan(Math.sinh(Math.PI * (1 - 2 * v / CN))) * 180 / Math.PI
+    return [lon(x), lat(y + 1), lon(x + 1), lat(y)]
+}
+// Overpass JSON as camera rows [id, lat, lon, maxspeed, direction]: nodes inside the tile only.
+function cameraRows(data, bounds) {
+    const rows = [], seen = new Set()
+    for (const el of Array.isArray(data?.elements) ? data.elements : []) {
+        const t = el?.tags || {}, lat = num(el?.lat), lon = num(el?.lon)
+        if (el?.type !== "node" || t.highway !== "speed_camera" || !Number.isFinite(lat) || !Number.isFinite(lon)) continue
+        if (bounds && (lon < bounds[0] || lat < bounds[1] || lon >= bounds[2] || lat >= bounds[3])) continue
+        const id = String(el.id ?? "").replace(/[^0-9]/g, "").slice(0, 20)
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        rows.push([id, Math.round(lat * 1e6) / 1e6, Math.round(lon * 1e6) / 1e6, String(t.maxspeed || "").trim().slice(0, 20), String(t.direction || "").trim().slice(0, 20)])
+        if (rows.length >= 20000) break
+    }
+    return rows
+}
+const cameraQuery = ([w, s, e, n]) => "[out:json][timeout:60];node[\"highway\"=\"speed_camera\"](" + [s, w, n, e].map(v => v.toFixed(6)).join(",") + ");out qt;"
+// The cameras of the Ready tiles of an area as feed reports; missing tiles (at most 8 a call) are queued.
+function cameraReports(keys, w, s, e, n, now) {
+    const out = [], pending = []
+    let added = 0
+    for (const key of keys) {
+        const row = find(CAMERA_TILE, {tileKey: key}).one()
+        if (row?.statusId === "Ready") {
+            let rows = []
+            try { rows = JSON.parse(row.rowsJson || "[]") } catch (_) {}
+            for (const [id, lat, lon, maxspeed, direction] of rows) if (lat >= s && lat <= n && lon >= w && lon <= e)
+                out.push({id: "osm-" + id, type: "camera", lat, lon, source: "feed", attribution: CAMERA_ATTRIBUTION, maxspeed: maxspeed || null,
+                    direction: direction || null, ageMinutes: Math.max(0, Math.round((now - time(row.fetchedDate)) / 60000)), confirmations: 0, description: null})
+            continue
+        }
+        if (row?.statusId === "Failed" && now - time(row.requestedDate) < CAMERA_RETRY) continue
+        pending.push(key)
+        if (row) { if (row.statusId === "Failed") { row.set("statusId", "Pending"); row.set("attemptCount", 0); row.set("requestedDate", new Date(now)); row.update() }; continue }
+        if (added >= 8) continue
+        const v = ec.entity.makeValue(CAMERA_TILE)
+        v.set("tileKey", key); v.set("statusId", "Pending"); v.set("requestedDate", new Date(now)); v.set("attemptCount", 0)
+        v.create(); added++
+    }
+    return {cameras: out.slice(0, 500), pending}
+}
+// Read one camera tile from the Overpass source. A failure counts an attempt; the third makes the tile Failed.
+function fillCameraTile(p) {
+    const key = String(p.tileKey || ""), row = find(CAMERA_TILE, {tileKey: key}).forUpdate(true).one()
+    if (!row || !/^10\/\d+\/\d+$/.test(key)) return {status: "missing"}
+    const bounds = cameraTileBounds(key)
+    const url = String(System.getProperty("mr_map_camera_overpass_url") || System.getProperty("mr_map_hours_overpass_url") || "https://overpass-api.de/api/interpreter")
+    try {
+        if (!/^https:\/\//.test(url)) throw new Error("the Overpass URL is not https")
+        const r = ec.service.rest().uri(url + "?data=" + encodeURIComponent(cameraQuery(bounds))).timeout(90).denyInternal()
+            .addHeader("Accept", "application/json").addHeader("User-Agent", "MR-Map-Server/1.0 (speed camera tiles, one server cache)").call()
+        if ([429, 502, 503, 504].includes(r.statusCode)) return {status: "busy", code: r.statusCode}
+        if (r.statusCode < 200 || r.statusCode >= 300) throw new Error("HTTP " + r.statusCode)
+        const data = JSON.parse(r.text(32 * 1024 * 1024))
+        if (data?.remark && /runtime error|timed out|out of memory/i.test(String(data.remark))) throw new Error(String(data.remark).slice(0, 160))
+        const rows = cameraRows(data, bounds)
+        row.set("rowsJson", JSON.stringify(rows)); row.set("rowCount", rows.length); row.set("statusId", "Ready")
+        row.set("fetchedDate", new Date()); row.set("attemptCount", 0); row.set("lastError", null); row.update()
+        return {status: "ready", rows: rows.length}
+    } catch (err) {
+        const attempts = (num(row.attemptCount) || 0) + 1, message = String(err?.message || err).slice(0, 250)
+        ec.logger.warn("Speed camera tile " + key + " failed (attempt " + attempts + "): " + message)
+        row.set("attemptCount", attempts); row.set("lastError", message)
+        if (attempts >= 3 && row.statusId !== "Ready") { row.set("statusId", "Failed"); row.set("requestedDate", new Date()) }
+        row.update()
+        return {status: "failed", message}
+    }
+}
+// The camera fill job: each tile in its own transaction; one that fails is logged and the next goes on.
+function fillCameraTiles(p) {
+    if (String(System.getProperty("mr_map_camera_source") || "overpass") === "off") return {filled: 0, failed: 0, note: "mr_map_camera_source is off"}
+    const raw = System.getProperty("mr_map_camera_fill_limit"), asked = p.limit == null || p.limit === "" ? NaN : num(p.limit)
+    const limit = Math.min(30, asked >= 0 ? asked : Number.isFinite(num(raw)) && num(raw) >= 0 ? num(raw) : 4), started = Date.now()
+    let filled = 0, failed = 0, note = null
+    if (!limit) return {filled, failed, note: "limit 0"}
+    const queue = Array.from(find(CAMERA_TILE).condition("statusId", "Pending").orderBy("requestedDate").limit(limit).list()).map(r => r.tileKey)
+    if (queue.length < limit) for (const r of find(CAMERA_TILE).condition("statusId", "Ready")
+        .condition("fetchedDate", "less-than", new Date(started - CAMERA_REFRESH)).orderBy("fetchedDate").limit(1).list()) queue.push(r.tileKey)
+    for (const key of queue) {
+        if (Date.now() - started > 50000) break
+        let out
+        try { out = ec.service.sync().name("mr.map.MapRoadServices.fill#CameraTile").parameters({tileKey: key}).requireNewTransaction(true).call() || {} }
+        catch (err) { out = {status: "failed"}; ec.logger.warn("Speed camera tile " + key + " stopped: " + String(err?.message || err)) }
+        if (ec.message.hasError()) { ec.logger.warn("Speed camera tile " + key + ": " + ec.message.getErrorsString()); ec.message.clearErrors(); out = {status: "failed"} }
+        if (out.status === "busy") { note = "The camera source is busy (HTTP " + out.code + "); the rest waits for the next run"; break }
+        if (out.status === "ready") filled++; else if (out.status === "failed") failed++
+    }
+    return {filled, failed, note}
+}
+
 // Reports and speeds in an area, and the feeds that cover it. Expired reports are never answered.
-function roadInfo(p) {
+function roadInfo(p, providers = PROVIDERS, providerName = null) {
     if (!ec.user.userId) return fail("notSignedIn", "Sign in for traffic and reports.", 401)
     const w = num(p.w), s = num(p.s), e = num(p.e), n = num(p.n)
     if (![w, s, e, n].every(Number.isFinite) || w >= e || s >= n || e - w > 3 || n - s > 3)
@@ -130,9 +245,9 @@ function roadInfo(p) {
     // Live speeds from a paid provider, when the server has one set: one call for this user and the route ahead
     // (live=1: the app asks at Start and every 5 minutes of a drive), never a shared cache, and no more calls in a
     // month than the server's limit (mr_map_traffic_month_limit, 4,500 by default: inside HERE's free 5,000).
-    const provider = String(System.getProperty("mr_map_traffic_provider") || "crowd")
+    const provider = String(providerName || System.getProperty("mr_map_traffic_provider") || "crowd")
     let flows = [], providerNote = null, providerUsage = null
-    if (provider !== "crowd" && PROVIDERS[provider] && String(p.live) === "1") {
+    if (provider !== "crowd" && providers[provider] && String(p.live) === "1") {
         const month = new Date(now).toISOString().slice(0, 7), limit = num(System.getProperty("mr_map_traffic_month_limit")) || 4500
         const hour = new Date(now).toISOString().slice(0, 13), perUser = num(System.getProperty("mr_map_traffic_user_hour_limit")) || 20
         const count = (id, bucket) => { const u = find(USAGE, {providerId: id, month: bucket}).forUpdate(true).one(); return [u, u ? num(u.callCount) || 0 : 0] }
@@ -144,10 +259,10 @@ function roadInfo(p) {
         providerUsage = {month, used, limit}
         if (used >= limit) providerNote = "Live traffic is paused until next month: the server used its " + limit + " calls."
         else if (ownUsed >= perUser) providerNote = "Live traffic is paused for you this hour: " + perUser + " updates an hour at most."
-        else if (PROVIDERS[provider].ready()) {
+        else if (providers[provider].ready()) {
             bump(total, used, provider, month); bump(own, ownUsed, mine, hour)
             providerUsage.used = used + 1
-            try { flows = PROVIDERS[provider].flows(w, s, e, n) } catch (err) {
+            try { flows = providers[provider].flows(w, s, e, n) } catch (err) {
                 providerNote = "Live traffic is unavailable now."; ec.logger.warn("Traffic provider " + provider + " failed: " + String(err?.message || err))
             }
             // Along the route: only the flows within about 150 m of the route the app sent.
@@ -158,8 +273,14 @@ function roadInfo(p) {
     const sources = Array.from(find(SOURCE).condition("enabled", "Y").list()).map(x => ({name: x.sourceId, region: x.regionName,
         attribution: x.attribution || null, status: x.lastStatus || null,
         ageMinutes: x.lastPollDate ? Math.round((now - time(x.lastPollDate)) / 60000) : null}))
+    // Speed cameras from OpenStreetMap, unless the server turned them off.
+    let cameraPending = []
+    if (String(System.getProperty("mr_map_camera_source") || "overpass") !== "off") {
+        const found = cameraReports(cameraTileKeys(w, s, e, n, routePoints(p.route)), w, s, e, n, now)
+        reports.push(...found.cameras); cameraPending = found.pending
+    }
     return {status: 200, body: {reports, speeds, flows, sources, provider: flows.length ? provider : "crowd", providerNote, providerUsage,
-        providerAttribution: flows.length ? PROVIDERS[provider].attribution : null}}
+        providerAttribution: flows.length ? providers[provider].attribution : null, cameraPending}}
 }
 
 function createReport(p) {
@@ -276,8 +397,14 @@ const PROVIDERS = {
             const r = ec.service.rest().uri(url).timeout(15).denyInternal().addHeader("Accept", "application/json")
                 .addPropertyHeader("X-API-Key", "mr_map_here_auth", "mr_map_here_auth_url").call()
             if (r.statusCode < 200 || r.statusCode >= 300) throw new Error("HTTP " + r.statusCode)
+            return hereFlows(JSON.parse(r.text(10 * 1024 * 1024)))
+        }
+    }
+}
+// HERE Traffic v7 flow JSON (locationReferencing=shape) as flows [{points, kmh, freeKmh}]; speeds come in m/s.
+function hereFlows(data) {
             const out = []
-            for (const x of JSON.parse(r.text(10 * 1024 * 1024))?.results || []) {
+            for (const x of data?.results || []) {
                 const flow = x.currentFlow || {}, speed = num(flow.speed), free = num(flow.freeFlow)
                 if (!Number.isFinite(speed)) continue
                 for (const link of x.location?.shape?.links || []) {
@@ -287,8 +414,6 @@ const PROVIDERS = {
                 if (out.length > 4000) break
             }
             return out
-        }
-    }
 }
 
 // A feed's events as {id, type, lat, lon, description, end}: WZDx road events, or UDOT / 511 events.
@@ -416,11 +541,16 @@ function importFeeds(p) {
     return {results}
 }
 
-const operations = {roadInfo, createReport, vote, addSpeeds, expireRoadData, importFeeds}
+const operations = {roadInfo, createReport, vote, addSpeeds, expireRoadData, importFeeds, fillCameraTile, fillCameraTiles}
 ;({
-    // for a spec: the feed parser and the hash alone
+    // for a spec: the parsers and the hash alone, and roadInfo with a stand-in traffic provider (no network)
     feedEvents,
     sha256,
+    hereFlows,
+    cameraRows,
+    cameraQuery,
+    cameraTileKeys,
+    roadInfoWith: (parameters, providers, name) => roadInfo(parameters, providers, name),
     execute: (op, parameters) => {
         if (!Object.hasOwn(operations, op)) throw new Error("Unknown road operation " + op)
         return operations[op](parameters)

@@ -67,6 +67,21 @@
         <field name="lastStatus" type="text-medium"/>
         <field name="lastCount" type="number-integer"/>
     </entity>
+    <!-- One z10 web map tile of OpenStreetMap speed cameras (highway=speed_camera, ODbL), as JSON rows
+        [id, lat, lon, maxspeed, direction]. roadInfo answers the cameras of Ready tiles in its area and marks missing
+        tiles Pending; the fill job reads them from an Overpass API (MapRoad.js). Ready tiles are read again after 30
+        days. No user is stored. -->
+    <entity entity-name="MapCameraTile" package="mr.map">
+        <field name="tileKey" type="text-short" is-pk="true"><description>"10/x/y"</description></field>
+        <field name="statusId" type="text-short"><description>Pending, Ready or Failed</description></field>
+        <field name="rowsJson" type="text-very-long"/>
+        <field name="rowCount" type="number-integer"/>
+        <field name="requestedDate" type="date-time"/>
+        <field name="fetchedDate" type="date-time"/>
+        <field name="attemptCount" type="number-integer"/>
+        <field name="lastError" type="text-medium"/>
+        <index name="MAP_CAMERA_TILE_STATUS"><index-field name="statusId"/><index-field name="requestedDate"/></index>
+    </entity>
     <!-- Calls to a paid traffic provider per month, so the server stops at its limit (MapRoad.js roadInfo). -->
     <entity entity-name="MapProviderUsage" package="mr.map">
         <field name="providerId" type="text-short" is-pk="true"/>

@@ -140,9 +140,11 @@ window.trackRecorder = (() => {
         async remove(id) { if (native) await native.remove(id); await page.remove(id); },
         metres,
         // Save a GPX file where the user can find it: Downloads on Android, else the browser's share or download.
-        async exportGpx(name, gpx) {
-            if (native) return (await ask({type: "export", name, gpx}, "exported")).name;
-            const file = new File([gpx], name.replace(/[^\w .-]/g, "").slice(0, 60) + ".gpx", {type: "application/gpx+xml"});
+        // kind "kml": a KML file (bookmark lists), else GPX.
+        async exportGpx(name, gpx, kind = "gpx") {
+            const kml = kind === "kml";
+            if (native) return (await ask({type: "export", name, gpx, ext: kml ? "kml" : "gpx"}, "exported")).name;
+            const file = new File([gpx], name.replace(/[^\w .-]/g, "").slice(0, 60) + (kml ? ".kml" : ".gpx"), {type: kml ? "application/vnd.google-earth.kml+xml" : "application/gpx+xml"});
             if (navigator.canShare?.({files: [file]})) { await navigator.share({files: [file]}); return file.name; }
             const a = document.createElement("a");
             a.href = URL.createObjectURL(file); a.download = file.name; a.click();

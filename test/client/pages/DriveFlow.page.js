@@ -57,8 +57,10 @@ test("Directions to a place 2.5 km away open the Drive sheet with up to three ro
     const alts=field.querySelectorAll('[data-act^="alt-"]');
     assert.ok(alts.length>=2 && alts.length<=3,"routes "+alts.length);
     for(const k of ["highways","tolls","unpaved"])assert.ok(get('[data-act="avoid-'+k+'"]'),k);
-    assert.ok(get(".content").textContent.includes("Times use road speeds"),"honest traffic state");
-    alts[1].click();
+    // The sheet draws before the server's road answer comes ("Checking traffic…"), then says what the times use.
+    await waitFor(()=>!get(".content").textContent.includes("Checking traffic"));
+    assert.ok(get(".content").textContent.includes("Times use road speeds"),"honest traffic state: "+get(".content").textContent);
+    get('[data-act="alt-1"]').click();
     assert.equal(get('[data-act="alt-1"]').getAttribute("aria-pressed"),"true");
     get('[data-act="alt-0"]').click();
     get('[data-act="avoid-tolls"]').click();

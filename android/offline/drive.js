@@ -28,6 +28,29 @@ window.driveGuide = (() => {
         return text;
     }
     const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+    // The lanes to use for a turn, as Organic Maps chooses them (libs/routing/lanes/lanes_recommendation.cpp): the
+    // lanes with the turn's own arrow; else an arrow close to it (a slight right for a right turn); else the first
+    // lane with no arrows on the side of the turn. With none of these, no lanes show.
+    const exactWay = {straight: ["through"], left: ["left"], right: ["right"], slightLeft: ["slight_left"], slightRight: ["slight_right"],
+        sharpLeft: ["sharp_left"], sharpRight: ["sharp_right"], back: ["reverse"]};
+    const nearWay = {straight: ["slight_right", "slight_left"], left: ["slight_left", "sharp_left"], right: ["slight_right", "sharp_right"],
+        slightLeft: ["left"], slightRight: ["right"], sharpLeft: ["left"], sharpRight: ["right"], back: ["sharp_left"]};
+    function recommend(lanes, step) {
+        if (!Array.isArray(lanes) || !lanes.length) return null;
+        const list = lanes.map(l => ({turns: (Array.isArray(l?.turns) ? l.turns : []).map(String)}));
+        const way = step.exit ? (step.cue === "left" || step.cue === "slightLeft" ? "slightLeft" : "slightRight") : step.cue;
+        if (!exactWay[way]) return null;
+        let use = list.map(l => l.turns.some(t => exactWay[way].includes(t)));
+        if (!use.some(Boolean)) use = list.map(l => l.turns.some(t => nearWay[way].includes(t)));
+        if (!use.some(Boolean)) {
+            const leftSide = /left/i.test(way), rightSide = /right/i.test(way);
+            const order = leftSide ? list.map((_, i) => i) : rightSide ? list.map((_, i) => list.length - 1 - i) : [];
+            const free = order.find(i => !list[i].turns.length);
+            if (free !== undefined) use[free] = true;
+        }
+        if (!use.some(Boolean)) return null;
+        return list.map((l, i) => ({turns: l.turns, use: !!use[i]}));
+    }
     const lanesText = step => {
         const lanes = step.lanes;
         if (!Array.isArray(lanes) || !lanes.length) return "";
@@ -66,7 +89,8 @@ window.driveGuide = (() => {
             .map(s => ({...s}));
         for (const s of steps) {
             const part = route.parts?.find(p => s.offset - 1 >= p.offset && s.offset - 1 < p.offset + p.length);
-            if (part?.lanes) s.lanes = part.lanes;
+            const lanes = recommend(part?.lanes, s);
+            if (lanes) s.lanes = lanes;
         }
         steps.push({cue: "end", label: "Arrive", name: "", offset: route.metres, side: side(route.line, pin)});
         return steps;
@@ -155,5 +179,5 @@ window.driveGuide = (() => {
             return {offset: Math.round(s.offset * 10) / 10, act, lanes: lanesText(s), now: t.now, early: t.early, title: cap(act)};
         });
     }
-    return {planner, plan, texts, action, side, partAt, words, floorSpoken, reportCues, cueList, FIRST, NOW, THEN, EARLY, LEAD};
+    return {planner, plan, texts, recommend, action, side, partAt, words, floorSpoken, reportCues, cueList, FIRST, NOW, THEN, EARLY, LEAD};
 })();

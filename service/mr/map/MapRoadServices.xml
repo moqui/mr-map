@@ -48,4 +48,17 @@
         <out-parameters><parameter name="results" type="List"/></out-parameters>
         <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('importFeeds', context))</script></actions>
     </service>
+    <service verb="fill" noun="CameraTile" authenticate="anonymous-all">
+        <description>Read one z10 tile ("10/x/y") of OpenStreetMap speed cameras from the Overpass source and keep it.</description>
+        <in-parameters><parameter name="tileKey" required="true"/></in-parameters>
+        <out-parameters><parameter name="status"/><parameter name="rows" type="Integer"/><parameter name="code" type="Integer"/><parameter name="message"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('fillCameraTile', context))</script></actions>
+    </service>
+    <service verb="fill" noun="CameraTiles" authenticate="anonymous-all">
+        <description>The camera fill job: queued tiles oldest first, then tiles over 30 days old, at most limit
+            (mr_map_camera_fill_limit, 4 by default) a run, one transaction each.</description>
+        <in-parameters><parameter name="limit" type="Integer"/></in-parameters>
+        <out-parameters><parameter name="filled" type="Integer"/><parameter name="failed" type="Integer"/><parameter name="note"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapRoad.js').execute('fillCameraTiles', context))</script></actions>
+    </service>
 </services>

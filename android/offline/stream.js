@@ -129,9 +129,8 @@ window.streetStream=(()=>{
                 add(Math.floor(left+(right-left+1)*(i+.5)/6),Math.floor(top+(bottom-top+1)*(j+.5)/6));
             add(Math.floor((left+right)/2),Math.floor((top+bottom)/2));
             tiles.cached=async()=>{
-                const prefix=[areaDownload.release,theme,14,""].join("/");
-                const range=IDBKeyRange.bound(prefix,prefix+"\uffff");
-                for(const source of [()=>store("readonly",s=>s.getAllKeys(range)),()=>offline("tiles","readonly",s=>s.getAllKeys(range))]){
+                for(const prefix of await prefixes(theme))
+                for(const source of [()=>store("readonly",s=>s.getAllKeys(IDBKeyRange.bound(prefix,prefix+"\uffff"))),()=>offline("tiles","readonly",s=>s.getAllKeys(IDBKeyRange.bound(prefix,prefix+"\uffff")))]){
                     const rows=await source();
                     for(const key of rows){
                         const [, , ,x,y]=key.split("/");
@@ -155,8 +154,8 @@ window.streetStream=(()=>{
             keys.add(key);tiles.push({x,y,n,key});
         };
         if(stored){
-            const prefix=[areaDownload.release,theme,14,""].join("/"),range=IDBKeyRange.bound(prefix,prefix+"\uffff");
-            for(const source of [()=>store("readonly",t=>t.getAllKeys(range)),()=>offline("tiles","readonly",t=>t.getAllKeys(range))]){
+            for(const prefix of await prefixes(theme))
+            for(const source of [()=>store("readonly",t=>t.getAllKeys(IDBKeyRange.bound(prefix,prefix+"\uffff"))),()=>offline("tiles","readonly",t=>t.getAllKeys(IDBKeyRange.bound(prefix,prefix+"\uffff")))]){
                 try{for(const key of await source()||[]){const [, , ,x,y]=String(key).split("/");add(+x,+y);}}catch(_){}
             }
         }else if((right-left+1)*(bottom-top+1)<=400)for(let x=left;x<=right;x++)for(let y=top;y<=bottom;y++)add(x,y);
@@ -212,8 +211,26 @@ window.streetStream=(()=>{
     // A record Chromium cannot read back (a large value whose file is gone) counts as missing, so a download
     // fetches it again and overwrites it, and the map streams it.
     const permanent=key=>offline("tiles","readonly",s=>s.get(key)).catch(()=>undefined);
-    async function stored(key){
+    // Map updates (Organic Maps libs/storage/storage.cpp: an outdated map stays until its new version is complete).
+    // A section downloaded from an older catalog release keeps its tiles under that release; reads fall back to them
+    // until the update of that section is complete.
+    let olderReleases=null;
+    const older=()=>olderReleases??=sections().then(list=>[...new Set(list.filter(x=>x.release && x.release!==areaDownload.release && x.done===x.total)
+        .map(x=>x.release))]).catch(()=>[]);
+    const forget=()=>{olderReleases=null;};
+    // The tile of `key` (a current-release key) on the device: this release's first, else an older release's.
+    async function kept(key){
         const local=await permanent(key);
+        if(local)return local;
+        const current=areaDownload.release+"/";
+        if(!String(key).startsWith(current))return undefined;
+        for(const r of await older()){const old=await permanent(r+"/"+key.slice(current.length));if(old)return old;}
+        return undefined;
+    }
+    // The key prefixes to list stored tiles of a theme: this release, then older ones.
+    async function prefixes(theme){return [areaDownload.release,...await older()].map(r=>[r,theme,14,""].join("/"));}
+    async function stored(key){
+        const local=await kept(key);
         if(!local)return store("readonly",t=>t.get(key));
         if(!local.compressed)return local;
         const bytes=await new Response(new Blob([local.bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
@@ -242,6 +259,7 @@ window.streetStream=(()=>{
     async function install(section,read,progress,signal){
         const bins=ranges(section.bounds),id=section.id;
         const previous=await offline("sections","readonly",s=>s.get(id));
+        if(outdated(previous))return update(previous,bins,read,progress,signal);
         // Resume only a plan with the same tiles. A changed plan starts again; shared tiles are reused.
         const state=previous?.release===areaDownload.release && JSON.stringify(previous.bounds)===JSON.stringify(section.bounds) && previous.total===bins.reduce((sum,b)=>sum+b.count,0)?previous:
             {...section,release:areaDownload.release,done:0,total:bins.reduce((sum,b)=>sum+b.count,0),bytes:0};
@@ -279,7 +297,66 @@ window.streetStream=(()=>{
             progress(state);
         }
         if(section.elevation!==false && window.demReader)await installElevation(state,read,progress,signal);
+        // A section that was not complete on an older release: its old tiles go once the new ones are in.
+        if(previous?.release && previous.release!==state.release && complete(state))await dropRelease(id,previous.release);
         return state;
+    }
+    // An outdated section: the tiles of this release go in beside the old ones (state.update) and the section stays
+    // complete on its old release. When all are in, it moves to this release and its old tiles go.
+    async function update(state,bins,read,progress,signal){
+        const id=state.id,total=bins.reduce((sum,b)=>sum+b.count,0);
+        if(state.update?.release!==areaDownload.release || state.update.total!==total)state.update={release:areaDownload.release,done:0,total,bytes:0};
+        const job=state.update,sources={};
+        await offline("sections","readwrite",s=>s.put(state,id));
+        while(job.done<job.total){
+            if(signal.aborted)return state;
+            const batch=Array.from({length:Math.min(8,job.total-job.done)},(_,i)=>tileAt(bins,job.done+i));
+            const writes=await Promise.allSettled(batch.map(async({key,theme,z,x,y})=>{
+                const have=await permanent(key);
+                if(have?.owners.includes(id))return have.bytes.byteLength;
+                let item=have;
+                if(!item){
+                    let bytes=(await store("readonly",s=>s.get(key)))?.bytes;
+                    if(!bytes)bytes=(await (sources[theme]??=archive(theme,read)).getZxy(z,x,y))?.data||new ArrayBuffer(0);
+                    if(bytes.byteLength>8388608)throw Error("Required map tile exceeds the device limit");
+                    const compressed=bytes.byteLength>2048 && !!window.CompressionStream && !!window.DecompressionStream;
+                    if(compressed)bytes=await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+                    item={bytes,compressed,owners:[]};
+                }
+                item.owners.push(id);
+                await offline("tiles","readwrite",s=>s.put(item,key));
+                return item.bytes.byteLength;
+            }));
+            const failure=writes.find(w=>w.status==="rejected");
+            if(failure)throw failure.reason;
+            for(const w of writes)job.bytes+=w.value;
+            job.done+=batch.length;
+            await offline("sections","readwrite",s=>s.put(state,id));
+            progress(state);
+        }
+        const old=state.release;
+        state.release=job.release;state.done=job.total;state.total=job.total;state.bytes=job.bytes;state.updatedAt=Date.now();delete state.update;
+        await offline("sections","readwrite",s=>s.put(state,id));
+        forget();
+        await dropRelease(id,old);
+        progress(state);
+        return state;
+    }
+    // The tiles of one release that a section owns leave it; a tile no other section owns goes.
+    async function dropRelease(id,release){
+        if(!release || release===areaDownload.release)return;
+        const keys=await offline("tiles","readonly",s=>s.getAllKeys(IDBKeyRange.bound(release+"/",release+"/\uffff")));
+        for(let i=0;i<keys.length;i+=256){
+            const found=await readTiles(keys.slice(i,i+256));
+            await offline("tiles","readwrite",table=>{
+                for(const [key,item] of found){
+                    if(item===unreadable){table.delete(key);continue;}
+                    if(!Array.isArray(item?.owners) || !item.owners.includes(id))continue;
+                    item.owners=item.owners.filter(owner=>owner!==id);
+                    if(item.owners.length)table.put(item,key);else table.delete(key);
+                }
+            });
+        }
     }
     // Copernicus GLO-30 for the region, after its map tiles. Tiles are kept as the source stores them and shared
     // between regions like map tiles. Open sea has no source file and no tile.
@@ -449,9 +526,12 @@ window.streetStream=(()=>{
         }
         return out;
     }
-    // A section is complete when its map tiles and, for new downloads, its elevation are saved.
-    const complete=s=>!!s && s.release===areaDownload.release && s.done===s.total && (s.elevation===false || (!!s.dem && s.dem.done===s.dem.total));
+    // A section is complete when its map tiles and, for new downloads, its elevation are saved. One from an older
+    // catalog release is still complete (its tiles stay until its update is complete), and outdated.
+    const complete=s=>!!s && !!s.release && s.done===s.total && (s.elevation===false || (!!s.dem && s.dem.done===s.dem.total));
+    const outdated=s=>complete(s) && s.release!==areaDownload.release;
     function describe(s){
+        if(s.update){const percent=100*s.update.done/Math.max(1,s.update.total);return {label:"Update · "+percent.toFixed(1)+"% · "+(s.update.bytes/1048576).toFixed(1)+" MB",percent};}
         if(s.done<s.total){const percent=100*s.done/s.total;return {label:"Map · "+percent.toFixed(1)+"% · "+(s.bytes/1048576).toFixed(1)+" MB",percent};}
         const d=s.dem||{done:0,total:0,bytes:0},percent=d.total?100*d.done/d.total:100;
         return {label:"Elevation · "+percent.toFixed(1)+"% · "+(d.bytes/1048576).toFixed(1)+" of "+((d.size||0)/1048576).toFixed(0)+" MB",percent};
@@ -487,6 +567,7 @@ window.streetStream=(()=>{
             });
         }
         await offline("sections","readwrite",s=>s.delete(id));
+        forget();
     }
     function create(read,redraw){
         const archives={},ready=new Map(),loading=new Set(),failed=new Map();
@@ -674,7 +755,8 @@ window.streetStream=(()=>{
         const n=16384,left=Math.max(0,Math.floor((west+180)*n/360)),right=Math.min(n-1,Math.floor((east+180)*n/360));
         const top=Math.max(0,Math.floor(tileY(north,n))),bottom=Math.min(n-1,Math.floor(tileY(south,n)));
         const keys=[],out=new Set();
-        for(let x=left;x<=right;x++)for(let y=top;y<=bottom;y++)keys.push([areaDownload.release,"places",14,x,y].join("/"));
+        for(const release of [areaDownload.release,...await older()])
+            for(let x=left;x<=right;x++)for(let y=top;y<=bottom;y++)keys.push([release,"places",14,x,y].join("/"));
         for(let i=0;i<keys.length;i+=256){
             for(const [key,item] of await readTiles(keys.slice(i,i+256))){
                 if(!item?.bytes?.byteLength)continue;
@@ -685,5 +767,5 @@ window.streetStream=(()=>{
         return [...out];
     }
     return {create,visible,archive,parse,searchTiles,nearTiles,searchPoints,sections,install,removeSection,ranges,
-        elevationPlan,complete,describe,item:permanent,corridor,corridorTiles,segmentPieces,stored,save,keep,put,placeAreas};
+        elevationPlan,complete,outdated,describe,item:permanent,corridor,corridorTiles,segmentPieces,stored,save,keep,put,placeAreas};
 })();

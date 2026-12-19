@@ -15,7 +15,7 @@
     const coord = p => degrees(p).map(n=>n.toFixed(5)).join(", ");
     const metres = d => d < 1000 ? Math.round(d)+" m" : (d/1000).toFixed(2)+" km";
     let personalKey;
-    let pins=[];
+    let pins=[],marks=null,markList=null;
 
     let destination=null, locationRequest=0, outside=null;
     let data, api, center=size.map(v=>v/2), zoom=.82, picked=null, from=null, itinerary=null, gps=null, tab="explore";
@@ -499,7 +499,7 @@
                 (from?button("walk","directions_walk","Walk here","primary"):button("directions",far?"directions_car":"directions_walk","Directions","primary"))+
                 (!from && picked.name!=="My location"?button("drive-start","navigation","Start"):"")+
                 (place?placeLinks(picked):"")+
-                button("save","bookmark",pins.some(p=>coord(p.point)===coord(picked.point))?"Remove":"Save")+button("route-from","flag","Route from")+button("share","share","Share","",false)+trailActions(picked)+(picked.name==="My location"?hereActions():""),
+                button("save","bookmark",pins.some(p=>coord(p.point)===coord(picked.point))||savedAnywhere(picked)?"Remove":"Save")+button("route-from","flag","Route from")+button("share","share","Share","",false)+trailActions(picked)+(picked.name==="My location"?hereActions():""),
                 (waterKind(picked.kind)?'<p class="water-note">'+escape(waterNote(picked.kind))+"</p>":"")+
                 (place?placeFacts(picked):""));
             if(place && picked.drive==null && gps && Date.now()-fixTime<=60000)cardDrive(picked);
@@ -666,12 +666,15 @@
             const {tracks,waypoints}=gpxFiles.parse(await file.text());
             const ids=[];
             for(const t of tracks)ids.push(await trackRecorder.save(t));
-            // Waypoints become device pins, as Saved does.
-            for(const w of waypoints.slice(0,500)){
-                const point=project(w.lat,w.lon);
-                if(!pins.some(p=>coord(p.point)===coord(point)))pins.unshift({name:w.name,kind:"Waypoint",point});
+            // Waypoints become a list named after the file, as Organic Maps imports a file.
+            if(waypoints.length){
+                marks=bookmarkLists.load();
+                const base=String(file.name||"Imported").replace(/\.gpx$/i,"").slice(0,60)||"Imported";
+                let l=null;
+                for(let i=1;!l && i<50;i++){try{l=bookmarkLists.create(marks,i===1?base:base+" "+i);}catch(e){if(!/exists/.test(e.message))throw e;}}
+                for(const w of waypoints.slice(0,500))if(l)bookmarkLists.add(marks,l.id,{name:w.name,kind:"Waypoint",lat:w.lat,lon:w.lon});
+                storeMarks();
             }
-            if(waypoints.length)localStorage.setItem(personalKey,JSON.stringify(pins));
             toast("Imported "+tracks.length+" track"+(tracks.length===1?"":"s")+(waypoints.length?" and "+waypoints.length+" waypoints":""));
             await trackPanel();
             const index=savedTracks.findIndex(t=>t.id===ids[0]);
@@ -1205,6 +1208,8 @@
     }
     function newDriveAlerts(){
         if(!drive?.route)return;
+        // Speed cameras on the route, for the warning in the banner.
+        drive.cameras=reportsAlong(drive.route).filter(r=>r.type==="camera").sort((a,b)=>a.along-b.along);
         const alerts=reportsAlong(drive.route).map(r=>({id:r.id,along:Math.round(r.along),
             text:r.text||{police:"Police reported ahead",crash:"Crash ahead",hazard:"Hazard ahead",closure:"Road closed ahead",camera:"Speed camera ahead"}[r.type]}));
         trackRecorder.alerts?.(alerts);
@@ -1232,6 +1237,9 @@
             return driveView();
         }
         drive.misses=0;drive.along=Math.max(drive.along,at);
+        // A stop the car reached is passed: a reroute or a faster route never goes back to it.
+        const reached=new Set(r.steps.filter(x=>x.label==="Stop" && x.offset<drive.along-10).map(x=>x.name));
+        for(const st of trip?.stops||[])if(!st.passed && (reached.has(st.name) || distance(st.point,p)<40)){st.passed=true;driveLog({type:"stop-passed",name:st.name});}
         driveCues(drive.plan.update(drive.along,v,now));
         driveCues(drive.reportCue(drive.along,v));
         speedSample(r,drive.along,now);
@@ -1271,6 +1279,20 @@
             if(drive && trip===t && t.routes.drive){itinerary=t.routes.drive;newDrivePlan(itinerary,true);driveView();}
         }).finally(()=>{if(drive)drive.reading=false;});
     }
+    // The seconds left on a route from `along`: each part at its traffic speed now (never over its free speed), else
+    // at the speed it was planned with.
+    function leftWithTraffic(r,along){
+        if(!r.parts?.length)return (r.metres-along)*r.seconds/Math.max(1,r.metres);
+        let t=0;
+        for(const part of r.parts){
+            const len=Math.min(part.length,Math.max(0,part.offset+part.length-along));
+            if(len<=0)continue;
+            const live=part.seg && road.speeds.has(part.seg)?road.speeds.get(part.seg):null;
+            const kmh=Math.max(3,live!==null?Math.min(live,part.free||live):part.speed||part.free||30);
+            t+=len/(kmh/3.6);
+        }
+        return t;
+    }
     // While driving, a route that saves at least 2 min (and 10 %) is offered once; one tap takes it.
     async function fasterRoute(){
         if(!drive || !trip?.graph || drive.offer)return;
@@ -1279,11 +1301,33 @@
         newDriveAlerts();
         if(road.state!=="ok")return;
         const p=drive.point,h=drive.heading,heading=h===null?undefined:Math.atan2(-Math.cos(h*Math.PI/180),Math.sin(h*Math.PI/180));
-        const best=modeRouter.routes(trip.graph,"drive",p,picked.point,{heading,avoid:trip.options,traffic:road.speeds},2)[0];
-        if(!best)return;
-        const left=(itinerary.metres-drive.along)*itinerary.seconds/Math.max(1,itinerary.metres);
+        if(!p)return;
+        // From the car in its direction, through the stops not passed yet, to the destination, with traffic.
+        const stops=(trip.stops||[]).filter(s=>!s.passed).map(s=>s.point);
+        let best=null;
+        if(!stops.length)best=modeRouter.routes(trip.graph,"drive",p,picked.point,{heading,avoid:trip.options,traffic:road.speeds},2)[0]||null;
+        else{
+            const ends=[p,...stops,picked.point],legs=[];
+            for(let i=1;i<ends.length;i++){
+                const leg=modeRouter.route(trip.graph,"drive",ends[i-1],ends[i],{heading:i===1?heading:undefined,avoid:trip.options,traffic:road.speeds});
+                if(!leg)return;
+                legs.push(leg);
+            }
+            best=joinLegs("drive",legs);
+            for(const st of best.steps)if(/^Stop \d+$/.test(st.label||""))st.label="Stop";
+        }
+        if(!best || !drive)return;
+        // The time left on the route now, with the traffic of now: a jam that came after Start counts.
+        const left=leftWithTraffic(itinerary,drive.along);
         const saves=left-best.seconds;
-        if(saves>=Math.max(120,left*.1))drive.offer={route:best,saves};
+        driveLog({type:"faster-check",left:Math.round(left),best:Math.round(best.seconds),saves:Math.round(saves)});
+        if(saves>=Math.max(120,left*.1)){
+            drive.offer={route:best,saves};
+            driveLog({type:"offer",saves:Math.round(saves)});
+            const said="Faster route available. It saves "+duration(saves)+".";
+            if(!muted && !trackRecorder.native)walkGuide.speakText?.(said);
+            driveView();
+        }
     }
     // Opt-in anonymous speeds: the Overture segment and the speed over it, for whole segments only, never the
     // first and last part of a trip, sent in a batch with no account or device link.
@@ -1337,11 +1381,20 @@
         const toTurn=st?Math.max(0,st.offset-along):0;
         const turnIcon=s=>s.cue==="end"?"flag":s.exit?"exit_to_app":s.merge?"merge":turnIcons[s.cue]||"straight";
         const name=s=>s.cue==="end"?picked.name:(s.name||s.label||"");
-        const lanes=st?.lanes?.length?'<div class="lanes">'+st.lanes.map(l=>'<span class="icon'+(l.use?" use":"")+'">'+
-            ({left:"turn_left",right:"turn_right",slight_left:"turn_slight_left",slight_right:"turn_slight_right",through:"straight"}[(l.turns||[])[0]]||"straight")+'</span>').join("")+'</div>':"";
-        banner.innerHTML=st?'<span class="icon turn">'+turnIcon(st)+'</span><div><b>'+escape(metres(Math.round(toTurn/10)*10))+'</b><span>'+escape(name(st))+'</span>'+lanes+'</div>'+
+        // The lanes of the road before the turn, left to right: each with its arrow, the ones to use lit.
+        const arrows={left:"turn_left",right:"turn_right",slight_left:"turn_slight_left",slight_right:"turn_slight_right",sharp_left:"turn_sharp_left",
+            sharp_right:"turn_sharp_right",through:"straight",reverse:"u_turn_left",merge_to_left:"merge",merge_to_right:"merge"};
+        const laneWay={left:["left","slight_left","sharp_left"],right:["right","slight_right","sharp_right"],slightLeft:["slight_left","left"],slightRight:["slight_right","right"],straight:["through"]};
+        const arrow=l=>{const turns=l.turns||[];const want=l.use?turns.find(t=>(laneWay[st.cue]||[]).includes(t)):null;return arrows[want||turns[0]]||"straight";};
+        const lanes=st?.lanes?.length?'<div class="lanes" aria-label="Lanes: '+st.lanes.map(l=>l.use?"use":"no").join(" ")+'">'+st.lanes.map(l=>'<span class="icon'+(l.use?" use":"")+'">'+
+            arrow(l)+'</span>').join("")+'</div>':"";
+        // A speed camera within 1 km ahead (35 s at speed), with its limit when the map has one.
+        const cam=(drive.cameras||[]).find(c=>c.along>=along-10 && c.along-along<=Math.max(400,Math.min(1500,drive.speed*35)));
+        const camera=cam?'<div class="camera-ahead" role="alert">'+icon(dangerZone("camera")?"warning":"photo_camera")+'<span>'+
+            escape((dangerZone("camera")?"Danger zone":"Speed camera")+" · "+metres(Math.max(0,Math.round((cam.along-along)/10)*10))+(cam.maxspeed?" · limit "+cam.maxspeed:""))+'</span></div>':"";
+        banner.innerHTML=(st?'<span class="icon turn">'+turnIcon(st)+'</span><div><b>'+escape(metres(Math.round(toTurn/10)*10))+'</b><span>'+escape(name(st))+'</span>'+lanes+'</div>'+
             (next?'<small>Then <span class="icon">'+turnIcon(next)+'</span></small>':""):
-            '<span class="icon turn">navigation</span><div><b>'+escape(cueText||"Follow the route")+'</b></div>';
+            '<span class="icon turn">navigation</span><div><b>'+escape(cueText||"Follow the route")+'</b></div>')+camera;
         let rail=$(".drive-rail");
         if(!rail){rail=document.createElement("aside");rail.className="drive-rail";field.append(rail);}
         rail.innerHTML=button("along","search","Search along route","round",false)+button("mute",muted?"volume_off":"volume_up",muted?"Unmute":"Mute","round",false)+
@@ -1409,11 +1462,13 @@
             const to=modeRouter.times(graph,"drive",origin,top.map(h=>h.point),{traffic:road.speeds});
             top.forEach((h,i)=>{
                 const back=to[i]===null?null:modeRouter.times(graph,"drive",h.point,[picked.point],{traffic:road.speeds})[0];
+                h.to=to[i];h.back=back;
                 h.detour=to[i]!==null && back!==null?Math.max(0,to[i]+back-leftTime):null;
             });
             top.sort((a,b)=>(a.detour??1e9)-(b.detour??1e9));
         }
-        console.info("MRMAP "+JSON.stringify({type:"along",hits:hits.length,graph:!!graph,origin:!!origin,detours:top.map(h=>h.detour==null?null:Math.round(h.detour))}));
+        console.info("MRMAP "+JSON.stringify({type:"along",hits:hits.length,graph:!!graph,origin:!!origin,detours:top.map(h=>h.detour==null?null:Math.round(h.detour)),
+            to:top.map(h=>h.to==null?null:Math.round(h.to)),back:top.map(h=>h.back==null?null:Math.round(h.back)),left:Math.round(leftTime)}));
         results=top;
         target.innerHTML=top.length?top.map((h,i)=>'<button class="item" data-act="alongpick-'+i+'">'+icon("location_on")+'<span>'+escape(h.name)+'<small>'+escape(h.kind)+'</small></span><strong>'+
             escape(h.detour===null||h.detour===undefined?metres(h.gap)+" off route":"+"+duration(h.detour))+'</strong></button>').join(""):
@@ -1430,15 +1485,19 @@
         trip.stops=[...trip.stops.filter(s=>!s.passed),{name:h.name,point:h.point.slice()}];
         trip.pending=null;
         if(!tracking){trip.routes.drive=null;trip.state.drive="…";planModes(trip,null,["drive"]).then(()=>{if(trip?.routes.drive){itinerary=trip.routes.drive;explore();}});return explore();}
-        // From the car in its direction of travel, through the stop, to the destination.
+        // From the car in its direction of travel, through the stops in their order along the route, to the destination.
         const p=drive.point||gps,legs=[],hd=drive.heading,heading=hd===null?undefined:Math.atan2(-Math.cos(hd*Math.PI/180),Math.sin(hd*Math.PI/180));
-        for(const [i,[a,b]] of [[p,h.point],[h.point,picked.point]].entries()){
-            const leg=modeRouter.route(trip.graph,"drive",a,b,{avoid:trip.options,traffic:road.speeds,heading:i?undefined:heading});
-            if(!leg)return toast("No route through this stop.");
+        const order=trip.stops.map(st=>({st,at:alongRoute(itinerary,st.point,drive.along,Infinity).at})).sort((a,b)=>a.at-b.at).map(x=>x.st);
+        const ends=[p,...order.map(st=>st.point),picked.point];
+        for(let i=1;i<ends.length;i++){
+            const leg=modeRouter.route(trip.graph,"drive",ends[i-1],ends[i],{avoid:trip.options,traffic:road.speeds,heading:i===1?heading:undefined});
+            if(!leg){trip.stops=trip.stops.filter(st=>st.name!==h.name || distance(st.point,h.point)>1);return toast("No route through this stop.");}
             legs.push(leg);
         }
+        trip.stops=order;
         itinerary=trip.routes.drive=joinLegs("drive",legs);trip.alternatives=[itinerary];
-        for(const st of itinerary.steps)if(/^Stop 1$/.test(st.label||"")){st.label="Stop";st.name=h.name;}
+        for(const st of itinerary.steps){const m=/^Stop (\d+)$/.exec(st.label||"");if(m){st.label="Stop";st.name=order[m[1]-1]?.name||st.name;}}
+        driveLog({type:"stop-added",name:h.name,metres:Math.round(itinerary.metres),stops:order.length});
         newDrivePlan(itinerary,false);
         toast("Stop added: "+h.name);
         drive.sheet="main";driveView();
@@ -1685,6 +1744,129 @@
         }
         stopGuide();
         picked=p; center=p.point.slice(); zoom=Math.max(.94,zoom); itinerary=null; $("input").blur(); explore();
+    }
+    const savedAnywhere=p=>{try{const [lat,lon]=degrees(p.point);return !!bookmarkLists.at(marks||bookmarkLists.load(),lat,lon);}catch(_){return false;}};
+    // The bookmarks of the lists shown on the map, as this map's pins.
+    function markPins(){
+        return bookmarkLists.visible(marks||bookmarkLists.load()).map(m=>({name:m.name,kind:m.kind,point:project(m.lat,m.lon),mark:m.id,
+            ...(m.address?{address:m.address}:{})}));
+    }
+    function storeMarks(done){
+        try{bookmarkLists.save(marks);pins=markPins();done?.();render();return true;}
+        catch(_){marks=bookmarkLists.load();toast("Could not save on this device.");return false;}
+    }
+    // Saved: the lists, each with its count and its switch for the map (Organic Maps' bookmark lists, Google Maps' You).
+    function savedLists(){
+        tab="saved";markList=null;
+        marks=bookmarkLists.load();
+        const rows=marks.lists.map((l,i)=>'<div class="item bm-list"><button type="button" class="item" data-act="bmopen-'+i+'">'+icon("bookmarks")+'<span>'+escape(l.name)+
+            '<small>'+bookmarkLists.count(marks,l.id)+" place"+(bookmarkLists.count(marks,l.id)===1?"":"s")+(l.shown===false?" · Hidden on the map":"")+'</small></span></button>'+
+            button("bmshow-"+i,l.shown===false?"visibility_off":"visibility",l.shown===false?"Show "+l.name+" on the map":"Hide "+l.name+" on the map","",false)+'</div>').join("");
+        panel("Saved",marks.lists.length+" list"+(marks.lists.length===1?"":"s")+" · On this device",button("bm-new","add","New list")+button("history","history","Destinations"),rows);
+    }
+    function savedList(i){
+        marks=bookmarkLists.load();
+        const l=marks.lists[i];
+        if(!l)return savedLists();
+        markList=l.id;
+        const items=marks.marks.filter(m=>m.list===l.id);
+        results=items.map(m=>({name:m.name,kind:m.kind,point:project(m.lat,m.lon),mark:m.id,...(m.address?{address:m.address}:{})}));
+        panel(l.name,items.length+" place"+(items.length===1?"":"s")+(l.shown===false?" · Hidden on the map":""),
+            button("bm-showmap","map","Show on map","primary")+button("bm-rename","edit","Rename")+button("bm-gpx","download","Export GPX")+button("bm-kml","download","Export KML")+
+            button("bm-delete","delete","Delete list")+button("saved","arrow_back","Lists"),
+            items.length?items.map((m,j)=>'<div class="item bm-mark"><button type="button" class="item" data-act="pick'+j+'">'+icon("location_on")+'<span>'+escape(m.name)+
+                '<small>'+escape(m.kind+" · "+m.lat.toFixed(5)+", "+m.lon.toFixed(5))+'</small></span></button>'+button("bmmove-"+j,"drive_file_move","Move "+m.name,"",false)+'</div>').join(""):
+                "<p>No places in this list. Choose a place and tap Save.</p>");
+    }
+    async function exportList(kind){
+        const l=bookmarkLists.list(marks,markList);
+        if(!l)return savedLists();
+        const text=kind==="kml"?bookmarkLists.kml(marks,l.id):bookmarkLists.gpx(marks,l.id);
+        try{
+            const name=await trackRecorder.exportGpx(l.name,text,kind);
+            toast(name?"Saved "+name+(trackRecorder.native?" in Downloads":""):"Could not save the file.");
+        }catch(_){toast("Could not save the file.");}
+    }
+    // A list name typed in the sheet: the app's own pages may not open prompt() dialogs on Android.
+    let nameDone=null;
+    function askName(title,value,done,back){
+        nameDone={done,back};
+        panel(title,"Name of the list",button("bm-name-ok","check","Save","primary")+button("bm-name-cancel","close","Cancel"),
+            '<input id="bm-name" type="text" maxlength="80" aria-label="List name" autocomplete="off" value="'+escape(value||"")+'">');
+        const input=$("#bm-name");
+        input.focus();
+        input.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();bookmarkAction("bm-name-ok");}};
+    }
+    function bookmarkAction(key){
+        if(key==="bm-name-ok" || key==="bm-name-cancel"){
+            const n=nameDone,value=$("#bm-name")?.value??"";
+            nameDone=null;
+            if(!n)return savedLists();
+            return key==="bm-name-ok"?n.done(value):n.back();
+        }
+        marks=bookmarkLists.load();
+        const index=+key.replace(/^\D+/,"");
+        const current=bookmarkLists.list(marks,markList);
+        if(key==="bm-new")return askName("New list","",name=>{
+            marks=bookmarkLists.load();
+            try{bookmarkLists.create(marks,name);}catch(e){toast(e.message);return;}
+            storeMarks(savedLists);
+        },savedLists);
+        if(key.startsWith("bmopen-"))return savedList(index);
+        if(key.startsWith("bmshow-")){
+            const l=marks.lists[index];
+            if(l){bookmarkLists.shown(marks,l.id,l.shown===false);storeMarks(savedLists);}
+            return;
+        }
+        if(key.startsWith("bmsave-")){
+            const l=marks.lists[index];
+            if(!l || !picked)return;
+            const [lat,lon]=degrees(picked.point);
+            try{bookmarkLists.add(marks,l.id,{name:picked.name,kind:picked.kind,lat,lon,address:typeof picked.address==="string"?picked.address:""});}catch(e){return toast(e.message);}
+            return storeMarks(()=>{toast("Saved in "+l.name);explore();});
+        }
+        if(!current)return savedLists();
+        const at=marks.lists.indexOf(current);
+        switch(key){
+            case "bm-rename":return askName("Rename "+current.name,current.name,name=>{
+                marks=bookmarkLists.load();
+                try{bookmarkLists.rename(marks,current.id,name);}catch(e){toast(e.message);return;}
+                storeMarks(()=>savedList(at));
+            },()=>savedList(at));
+            case "bm-delete":{
+                const n=bookmarkLists.count(marks,current.id);
+                if(!confirm("Delete the list "+current.name+(n?" and its "+n+" place"+(n===1?"":"s"):"")+" from this device?"))return;
+                bookmarkLists.remove(marks,current.id);
+                return storeMarks(savedLists);
+            }
+            case "bm-gpx":return exportList("gpx");
+            case "bm-kml":return exportList("kml");
+            case "bm-showmap":{
+                bookmarkLists.shown(marks,current.id,true);
+                if(!storeMarks())return;
+                const points=marks.marks.filter(m=>m.list===current.id).map(m=>project(m.lat,m.lon));
+                if(!points.length)return toast("No places in this list.");
+                picked=from=itinerary=destination=null;results=[];
+                fit(points.length>1?points:[[points[0][0]-300,points[0][1]-300],[points[0][0]+300,points[0][1]+300]]);
+                return panel(current.name,points.length+" place"+(points.length===1?"":"s")+" on the map",button("saved","arrow_back","Lists"));
+            }
+        }
+        if(key.startsWith("bmmove-")){
+            const m=marks.marks.filter(x=>x.list===current.id)[index];
+            if(!m)return savedList(at);
+            const others=marks.lists.filter(l=>l.id!==current.id);
+            if(!others.length)return toast("Make another list first.");
+            return panel("Move "+m.name,"From "+current.name+" to",button("bmopen-"+at,"arrow_back","Back"),
+                others.map(l=>'<button type="button" class="item" data-act="bmto-'+marks.lists.indexOf(l)+'-'+m.id+'">'+icon("bookmarks")+'<span>'+escape(l.name)+
+                    '<small>'+bookmarkLists.count(marks,l.id)+' places</small></span></button>').join(""));
+        }
+        if(key.startsWith("bmto-")){
+            const [, i, id]=/^bmto-(\d+)-(.+)$/.exec(key)||[];
+            const l=marks.lists[+i];
+            if(!l)return savedList(at);
+            try{bookmarkLists.move(marks,id,l.id);}catch(e){return toast(e.message);}
+            return storeMarks(()=>{toast("Moved to "+l.name);savedList(at);});
+        }
     }
     function list(title,items){
         results=items;
@@ -2722,6 +2904,7 @@
         if(!tracking && key!=="voice-test" && !key.startsWith("play-"))walkGuide.silence();
         if(!["route-gps","get-walk"].includes(key))locationRequest++;
         if(key.startsWith("person-"))return people?.handle(key.slice(7));
+        if(/^bm/.test(key))return bookmarkAction(key);
         if(key.startsWith("sos-")){if(key==="sos-open"||key==="sos-position"){tab="people";$("input")?.blur();field.classList.add("people-open");}return sos?.handle(key.slice(4));}
         if(/^(alt-|avoid-|along|alongpick-|send-|rep-yes-|rep-no-)/.test(key) || ["add-stop","report","back-drive","overview","recenter","take-faster","skip-faster","retry-drive","arrive-parking","drive-start","drive-notify"].includes(key))return driveAction(key);
         if(key==="close" && field.classList.contains("people-open"))return explore();
@@ -2766,6 +2949,7 @@
         if(key==="gpx-export")return shownTrack?exportGpx(shownTrack):undefined;
         if(key==="track" || key==="alert-track"){$(".alert").hidden=true;return trackPanel();}
         if(key==="alert-close"){$(".alert").hidden=true;return;}
+        if(key==="update-open"){$(".alert").hidden=true;return regions();}
         if(key==="hike")return openHike();
         switch(key){
         case "mode-drive":case "mode-walk":case "mode-bike":{
@@ -2844,7 +3028,7 @@
             }
         case "clear": stopGuide();locationRequest++;destination=picked=from=itinerary=trip=null; $("input").value=""; return explore();
         case "explore":return explore();
-        case "saved":tab=key;return list("Saved on this device",pins);
+        case "saved":return savedLists();
         case "people":return openAccount();
         case "voice-model":return voiceModel();
         case "voice-test":
@@ -2887,14 +3071,14 @@
                 '<small>'+metres(s.metres)+'</small></span></button>').join(""));
         case "save":{
             if(!picked || picked.kind==="Last shared position")return;
-            const next=pins.filter(p=>coord(p.point)!==coord(picked.point));
-            if(next.length===pins.length) {
-                if(!confirm("Save this pin on this device? Anyone who opens this app can see it."))return;
-                next.unshift({name:picked.name,kind:picked.kind,point:picked.point,
-                    ...(picked.meta?{meta:picked.meta}:{}),...(picked.address?{address:picked.address}:{})});
-            }
-            try{localStorage.setItem(personalKey,JSON.stringify(next));pins=next;explore();}catch(_){toast("Could not save on this device.");}
-            return;
+            marks=bookmarkLists.load();
+            const [lat,lon]=degrees(picked.point),old=bookmarkLists.at(marks,lat,lon);
+            if(old){bookmarkLists.drop(marks,old.id);return storeMarks(explore);}
+            if(marks.lists.length>1)return panel("Save "+picked.name,"Choose a list",button("explore","arrow_back","Back"),
+                marks.lists.map((l,i)=>'<button type="button" class="item" data-act="bmsave-'+i+'">'+icon("bookmarks")+'<span>'+escape(l.name)+
+                    '<small>'+bookmarkLists.count(marks,l.id)+' places</small></span></button>').join(""));
+            if(!confirm("Save this pin on this device? Anyone who opens this app can see it."))return;
+            return bookmarkAction("bmsave-0");
         }
         case "share":{
             if(!outside && (!picked || picked.kind==="Last shared position"))return;
@@ -3146,11 +3330,14 @@
         const done=p=>streetStream.complete(byId.get(p.id));
         const mapOnly=p=>{const a=byId.get(p.id);return a && a.release===areaDownload.release && a.done===a.total && !a.dem;};
         const all=parts.every(done);
-        const state=p=>done(p)?"Downloaded":mapOnly(p)?"Downloaded · Add elevation":byId.has(p.id)?"Paused · Resume":"Download";
+        const old=p=>streetStream.outdated(byId.get(p.id));
+        const state=p=>byId.get(p.id)?.update?"Update paused · Resume":old(p)?"Out of date · Update":done(p)?"Downloaded":mapOnly(p)?"Downloaded · Add elevation":byId.has(p.id)?"Paused · Resume":"Download";
         panel(node.name,node===catalog?"Choose a country or region":names.slice(0,-1).join(" · ")||"Offline region","",
             '<div id="region-list"></div>'+attribution());
         const list=$("#region-list");
         if(parent)list.append(sectionRow("Back",parent.name,up));
+        const stale=parts.filter(old).map(p=>byId.get(p.id));
+        if(stale.length)list.append(updateRow(stale));
         if(node!==catalog && (!node.children || node.children.every(n=>!n.children))){
             const action=all?"Open "+node.name:node.children?"Download all of "+node.name:state(node)+" · "+node.name;
             list.append(sectionRow(action,parts.length+" section"+(parts.length===1?"":"s")+" · Map, places and addresses",()=>{
@@ -3208,6 +3395,27 @@
         if(!m?.result || m.route!==itinerary)return explore();
         m.waiting=true;
         return installSections(m.result.download,()=>{if(m.route===itinerary)explore();else regions();});
+    }
+    // "2026-11-18.0" as "Nov 2026".
+    const releaseDate=r=>{const m=/^(\d{4})-(\d{2})/.exec(r||"");return m?new Date(+m[1],+m[2]-1,1).toLocaleDateString([],{month:"short",year:"numeric"}):"unknown";};
+    function updateRow(old){
+        const row=sectionRow("Update "+old.length+" map"+(old.length===1?"":"s"),"Map data "+releaseDate(old[0].release)+" → "+releaseDate(areaDownload.release)+
+            " · Your maps stay until the update is in · Use Wi-Fi",()=>installSections(old.map(x=>({id:x.id,name:x.name,bounds:x.bounds,elevation:x.elevation})),regions));
+        row.dataset.act="update-maps";
+        return row;
+    }
+    // Once per catalog release, at start: downloaded maps from an older release are out of date.
+    async function updateNotice(){
+        if(!stream || localStorage.getItem("map.update.noticed")===areaDownload.release)return;
+        let old=[];
+        try{old=(await streetStream.sections()).filter(streetStream.outdated);}catch(_){return;}
+        if(!old.length)return;
+        const box=$(".alert");
+        if(!box)return;
+        box.innerHTML='<p>'+escape(old.length+" downloaded map"+(old.length===1?" is":"s are")+" out of date (map data "+releaseDate(old[0].release)+"). They work until you update them.")+'</p>'+
+            button("update-open","download","Update maps","primary")+button("alert-close","close","Not now");
+        box.hidden=false;
+        localStorage.setItem("map.update.noticed",areaDownload.release);
     }
     function confirmSection(parts,back){
         const total=parts.reduce((n,p)=>n+streetStream.ranges(p.bounds).reduce((s,b)=>s+b.count,0),0);
@@ -3486,9 +3694,14 @@
         suggestedAt="";
         if(stream)suggestRegion();
         if(stream)streetStream.sections().then(items=>{
-            for(const item of items)target.prepend(sectionRow(item.name,streetStream.complete(item)?(item.elevation===false?"Offline road map · ":"Offline map with elevation · ")+((item.bytes+(item.dem?.bytes||0))/1048576).toFixed(1)+" MB":
+            // Maps from an older catalog release: one tap updates them all; each stays usable until its update is in.
+            const old=items.filter(streetStream.outdated);
+            for(const item of items)target.prepend(sectionRow(item.name,item.update?"Updating · "+streetStream.describe(item).label.replace(/^Update · /,""):
+                streetStream.outdated(item)?"Out of date · map data "+releaseDate(item.release)+" · Update available":
+                streetStream.complete(item)?(item.elevation===false?"Offline road map · ":"Offline map with elevation · ")+((item.bytes+(item.dem?.bytes||0))/1048576).toFixed(1)+" MB":
                 item.done===item.total && !item.dem?"Offline map · "+(item.bytes/1048576).toFixed(1)+" MB · Add elevation":"Paused · Resume",
                 ()=>sectionMenu(item)));
+            if(old.length)target.prepend(updateRow(old));
         }).catch(()=>{});
         $("#map-file").onchange=async e=>{
             const file=e.target.files[0];
@@ -3567,6 +3780,10 @@
             if(!next.virtual)localStorage.setItem("map.active",id);
             pins=JSON.parse(localStorage.getItem(personalKey)||"[]");
         }catch(_){}
+        // Bookmarks live in named lists for every map (bookmarks.js); this map's older pins join "Saved" once.
+        marks=bookmarkLists.load();
+        try{if(bookmarkLists.migrate(marks,personalKey,pins,degrees))bookmarkLists.save(marks);}catch(_){}
+        pins=markPins();
         locationRequest++;destination=picked=from=itinerary=gps=null;results=[];home();
         api=window.localMap.index(data);gesture=null;near=null;
         hoursForMap();
@@ -3620,6 +3837,7 @@
         connectTransfers();
         // Opening hours for the installed maps, now and when the phone is online again.
         hoursSweep();
+        updateNotice().catch(()=>{});
         window.addEventListener("online",()=>{hoursWait=0;hoursSweep();});
         // With the Android guidance service, guidance and recording go on with the map hidden or the screen locked.
         document.addEventListener("visibilitychange",()=>{

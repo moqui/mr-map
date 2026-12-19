@@ -132,10 +132,24 @@ Tap **Gas**, **Food**, **Coffee**, **Grocery**, **Parking** or **EV charging**, 
 Choose a place. The card shows its category, the drive time, the hours when the map has them, and **Directions** and **Start**.
 Over 2 km, or at car speed, **Directions** opens **Drive**: up to three routes with their times, "via" the main road, and **Avoid highways**, **Avoid tolls** and **Avoid unpaved**. Tap a route on the map to choose it.
 Tap **Start**. The map turns heading up, tilts and zooms by speed. The banner shows the turn, its distance, the street, the lanes where the map has them, and the turn after it. The speed shows red over the posted limit.
+Lanes come from OpenStreetMap `turn:lanes` where the map data has them. The lanes to use for the turn are lit, and the voice says "Use the right lane". Overture tiles have no lanes, so most roads show none.
 Voice cues come by time: about 24 s and 7 s before each turn, both turns together when two come close, and an extra cue about 2 km before a highway exit. They play with the screen locked, lower music and use Bluetooth. A notification shows the next turn and the arrival time.
 A missed turn gives a new route in your direction of travel. **Along route** finds gas, food, coffee and rest stops with the time they add; **Add stop** keeps guidance on. On arrival the app says on which side the destination is and offers parking nearby.
-Signed in to a server with the component, the route shows traffic, the arrival time uses it, and a faster route is offered. **Report** adds police, a crash, a hazard, a closure or a speed camera with one tap. Reports and road-agency events show on the map and are said ahead. Camera and police warnings are off in the countries that ban them.
+Signed in to a server with the component, the route shows traffic, the arrival time uses it, and a faster route is offered: each minute the app checks the road ahead with the traffic of now. A route that saves 2 min (and 10 %) shows as **Faster route · saves N min**, with the stops you added. One tap takes it.
+Speed cameras come from OpenStreetMap through your server. A camera within about 1 km ahead shows in the banner with its limit, and the voice says "Speed camera ahead". **Report** adds police, a crash, a hazard, a closure or a speed camera with one tap. Reports and road-agency events show on the map and are said ahead. Camera and police warnings are off in the countries that ban them.
 **Map settings → Share anonymous speeds** (off by default) sends the speed on each whole road segment, never the first or last of a trip, with no account. See [drive UX](plans/drive-ux.md) for the sources and the acceptance.
+
+## Saved places in lists
+
+Tap **Save** on a place. With more than one list, choose the list. Tap **Saved** to see your lists.
+Tap **New list** to make a list. Open a list to rename it, delete it, show it on the map, or export it as GPX or KML (to Downloads).
+The eye button hides a list's pins on the map, or shows them again. The move button moves a place to another list.
+Lists stay on this device, for every map. Pins saved before lists are in **Saved**. GPX waypoints you import go to a new list named after the file.
+
+## Map updates
+
+A downloaded map from an older map data release is **Out of date**. It works until you update it. Maps shows **Update N maps**: one tap updates all of them.
+The old map stays until its update is complete, also when you pause it. Then its old tiles go. An update downloads the whole section again (no diffs).
 
 ## Walk offline
 
@@ -143,6 +157,7 @@ Signed in to a server with the component, the route shows traffic, the arrival t
 2. Allow location access or search for a starting point. Check the distances between the pins and the mapped path.
 3. If the route stops short, check the marked path. Select **Use path endpoint** only to navigate to that point.
 4. Tap **Steps** to hear a preview. Choose **Start** with GPS permission. On Android, guidance goes on with the screen locked: off-route warnings use voice and vibration.
+   The lock screen notification shows the next turn and its distance, and the distance left. **Bike** works the same way on cycle paths and bike-legal roads.
 5. Use **Saved → Destinations** to review or clear this map’s local history.
 6. Tap **Record** to record a private track. Pause, resume and finish it there. A recording survives an app restart.
    After a phone restart it goes on by itself when location is set to **Allow all the time**. The app explains this before Android asks.

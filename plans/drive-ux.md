@@ -68,3 +68,16 @@ Still needs a real phone in a real car: GPS noise and tunnels, Bluetooth and duc
 | UDOT Traffic API | Utah | Key set on the server; it takes its key in the URL, so it waits for `RestClient.addPropertyParameter` in the framework |
 | HERE Traffic v7 flow | Anywhere | Key set on the server; asked only at Start and every 5 min along the route ahead, at most 4,500 calls a month and 20 per user an hour |
 | MR Map crowd reports and opt-in speeds | Anywhere | Live; speeds show from 3 samples in 30 min |
+
+### Results on the emulator (2026-12-19, 0.1.46)
+
+Same town and method as above; the [P1 drive check](android-release.md#p1-drive-on-the-emulator). Proof in
+`~/.cache/mr-map-android/proof/p1-drive/`.
+
+| Step | Result | Notes |
+|---|---|---|
+| 9 Along route | Passed | Rows show "+N min", lowest first, after drive times snap to the main road network (before, every row showed metres off route). Add stop rerouted through the stop; the stop was passed and the drive arrived. |
+| 10 Traffic | Passed with crowd speeds | A synthetic jam posted after Start: the route turned red, "Faster route · saves 13 min" showed within a minute, and one tap took it. HERE was not called (no key on the test server). |
+| 11 Speed camera | Passed | A synthetic OpenStreetMap camera tile: the banner showed "Speed camera · 260 m · limit 40 mph", the voice said "Speed camera ahead, 500 meters". |
+| 13 Lock screen | Passed | Drive: "Turn left onto South Broadway Boulevard · 1.1 km", "Arrive … · 28 min · 13.0 km". Bike: "Turn right onto West Walnut Street · 60 m", "1.6 km to go". |
+| Lanes | Not shown | Overture tiles have no lanes. DriveMore checks lanes with synthetic `turn:lanes`. |

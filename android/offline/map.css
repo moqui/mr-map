@@ -25,6 +25,9 @@
 #field nav button.on {color:var(--ink);background:#def2eb}
 #field .item {display:flex;width:100%;text-align:left;justify-content:flex-start;gap:12px;padding:9px 0;border-bottom:1px solid #edf0eb;border-radius:0;font-size:14px}
 #field .item small {font-weight:400}
+#field .bm-list,#field .bm-mark {align-items:center;padding:0}
+#field .bm-list > .item,#field .bm-mark > .item {flex:1;border-bottom:0}
+#field .bm-list > button:last-child,#field .bm-mark > button:last-child {flex:none;min-width:44px;min-height:44px}
 #field .credit {position:absolute;bottom:100%;left:15px;font-size:10px;line-height:20px;background:#ffffffdf;border-radius:4px;padding:0 6px}
 #field .notice {position:absolute;bottom:calc(100% + 28px);left:12px;right:12px;background:#163833;color:white;border-radius:13px;padding:12px;box-shadow:var(--shade)}
 #field .notice:empty {display:none}
@@ -48,7 +51,7 @@
 #field.overview canvas {background:#addbe7}
 #field.locating canvas,#field.locating .rail,#field.locating .chips,#field.locating .credit {visibility:hidden}
 #field.locating {background:radial-gradient(circle at 50% 42%,#1967dc 0 8px,#fff 9px 11px,#b7d9e9 12px 35px,#dbece8 36px 70px,#eef5f2 71px)}
-#field #city {width:100%;border-radius:18px;background:#edf4f1;padding:0 16px;margin:12px 0}
+#field #city,#field #bm-name {width:100%;border-radius:18px;background:#edf4f1;padding:0 16px;margin:12px 0}
 #field progress {width:100%;accent-color:var(--ink)}
 #field #installed .icon {color:var(--ink)}
 #field .eyebrow {margin-top:14px}
@@ -178,6 +181,7 @@
 #field .nav-banner .lanes {display:flex;gap:4px;margin-top:6px}
 #field .nav-banner .lanes .icon {font-size:26px;opacity:.45;background:#ffffff1f;border-radius:6px;padding:2px}
 #field .nav-banner .lanes .icon.use {opacity:1;background:#ffffff40}
+#field .nav-banner .camera-ahead {flex:1 1 100%;display:flex;flex-direction:row;align-items:center;gap:6px;margin-top:6px;padding:4px 8px;border-radius:8px;background:#e37400;color:#fff;font-weight:600}
 #field .drive-rail {position:absolute;right:12px;top:calc(env(safe-area-inset-top) + 160px);display:grid;gap:10px;z-index:4}
 #field .drive-rail .report {background:white;box-shadow:var(--shade);min-height:52px;border-radius:26px;padding:0 16px;font-size:15px}
 #field .speedo {position:absolute;left:12px;bottom:calc(env(safe-area-inset-bottom) + 200px);z-index:4;display:flex;gap:8px;align-items:flex-end;pointer-events:none}

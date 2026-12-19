@@ -167,6 +167,23 @@ positions only. One account shares with the other and with a circle they are bot
 | 5 | The friend taps **Ask for location now**. The sharer's open app sends a fresh fix. The friend sees "Answered". |
 | 6 | The sharer starts a drive and taps **Share ETA**. The friend gets the push and sees the route and the arrival time. Arrival ends the share. |
 
+## P1 drive on the emulator
+
+Use the release APK, the HTTPS test server of the sharing check and one emulator. Use a public town and synthetic
+data only: a synthetic OpenStreetMap camera tile (one camera on a public street) and a synthetic jam posted as
+anonymous speeds by a test account. Replay GPS at 15 m/s (bike: 5 m/s) along the route the guidance service logs.
+
+| Step | Check |
+| --- | --- |
+| 1 | Lanes: only where the map data has `turn:lanes`. Overture tiles have none, so this step is the DriveMore spec only. |
+| 2 | A camera on the route: the banner shows "Speed camera · N m · limit …" from about 500 m, and the voice says "Speed camera ahead". |
+| 3 | A jam posted after Start: within a minute "Faster route · saves N min" shows. **Take it** gives the new route, and guidance goes on. |
+| 4 | **Along route → Gas**: rows show "+N min", lowest first. **Add stop** reroutes through the stop. The stop is passed, and the drive arrives. |
+| 5 | The notification shows the next turn with its distance, and the arrival time. |
+| 6 | **Saved → New list**, a name in the sheet, then save a place to that list. Export it as KML: the file is in Downloads. |
+| 7 | A bike ride on town streets: Bike times, Start, and the notification shows the next turn with its distance and the distance left. |
+| 8 | Map updates: the installed app's catalog release is the current one, so no map is out of date. This step is the MapUpdate spec only. |
+
 ## SOS on two emulators
 
 Use the test server and the two emulators of the sharing check, two synthetic accounts and emulator numbers only.

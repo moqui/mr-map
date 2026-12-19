@@ -198,6 +198,17 @@ internal object TrackStore {
     fun delete(context: Context, id: String) { if (id.matches(Regex("\\d+"))) File(dir(context), "$id.json").delete() }
 }
 
+/** The words of the guidance notification: a turn ("Turn left onto Main Street") and a distance ("120 m", "1.2 km"). */
+internal object GuideNotice {
+    private val generic = Regex("(?i)footway|path|pedestrian|residential|unclassified|tertiary|secondary|primary|trunk|cycleway|track|bridleway|service|living_street|unknown")
+    fun turn(label: String, name: String): String {
+        val l = label.replace(Regex("[<>\\p{Cntrl}]"), " ").trim().take(60).ifEmpty { "Continue" }
+        val n = name.replace(Regex("[<>\\p{Cntrl}]"), " ").trim().take(60)
+        return if (n.isEmpty() || n.matches(generic) || l.contains(n)) l else "$l onto $n"
+    }
+    fun distance(m: Double): String = if (m >= 1000) String.format(Locale.US, "%.1f km", m / 1000) else "${max(0, (m / 10).roundToInt() * 10)} m"
+}
+
 // The page controls guidance and recording. The service owns the GPS while the map is hidden or the screen is locked.
 internal object GuideControl {
     var listener: JavaScriptReplyProxy? = null
@@ -213,15 +224,17 @@ internal object GuideControl {
             send(JSONObject().put("type", "error").put("message", "Background guidance unavailable. Keep the map open."))
         }
     }
-    // Save an exported GPX file in Downloads, where file managers and other apps can open it.
-    private fun export(activity: MainActivity, name: String, gpx: String): String? {
+    // Save an exported GPX file (or a KML file of a bookmark list) in Downloads, where file managers and other apps
+    // can open it.
+    private fun export(activity: MainActivity, name: String, gpx: String, ext: String = "gpx"): String? {
         if (gpx.isEmpty() || !gpx.startsWith("<?xml")) return null
-        val file = name.replace(Regex("[^A-Za-z0-9 ._-]"), "").trim().take(60).ifEmpty { "track" } + ".gpx"
+        val kml = ext == "kml"
+        val file = name.replace(Regex("[^A-Za-z0-9 ._-]"), "").trim().take(60).ifEmpty { "track" } + if (kml) ".kml" else ".gpx"
         return runCatching {
             if (Build.VERSION.SDK_INT >= 29) {
                 val values = android.content.ContentValues().apply {
                     put(android.provider.MediaStore.Downloads.DISPLAY_NAME, file)
-                    put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/gpx+xml")
+                    put(android.provider.MediaStore.Downloads.MIME_TYPE, if (kml) "application/vnd.google-earth.kml+xml" else "application/gpx+xml")
                 }
                 val uri = activity.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
                 activity.contentResolver.openOutputStream(uri)!!.use { it.write(gpx.toByteArray()) }
@@ -286,7 +299,7 @@ internal object GuideControl {
                     .put("track", TrackStore.read(activity, m.optString("id")) ?: JSONObject.NULL))
                 "active" -> send(JSONObject().put("type", "active").put("points",
                     if (TrackStore.active(activity).exists()) TrackStore.points(TrackStore.active(activity)) else JSONArray()))
-                "export" -> send(JSONObject().put("type", "exported").put("name", export(activity, m.optString("name"), m.optString("gpx"))
+                "export" -> send(JSONObject().put("type", "exported").put("name", export(activity, m.optString("name"), m.optString("gpx"), m.optString("ext"))
                     ?: JSONObject.NULL))
                 "delete" -> { TrackStore.delete(activity, m.optString("id"))
                     send(JSONObject().put("type", "tracks").put("tracks", TrackStore.list(activity))) }
@@ -487,6 +500,20 @@ class MapGuide : Service(), LocationListener {
         val by = voice?.say(text, listOf("ahead")) ?: "none"
         android.util.Log.i("MapGuide", "Cue at ${System.currentTimeMillis()} ($by): $text")
     }
+    /**
+     * The lock-screen line on a walk or a bike ride: the next turn and its distance as the title, then what is left.
+     * Off the route it says so first.
+     */
+    private fun walkNotice(r: GuideRoute, along: Double) {
+        val left = max(0.0, r.metres - along)
+        val step = r.steps.drop(1).firstOrNull { it.optDouble("offset") > along + 2 }
+        val title = when {
+            off -> "Off route · check the map"
+            step == null -> "Arriving"
+            else -> GuideNotice.turn(step.optString("label"), step.optString("name")) + " · " + GuideNotice.distance(step.optDouble("offset") - along)
+        }
+        notifications.notify(GUIDE_NOTICE, notice(GuideNotice.distance(left) + " to go", title))
+    }
     /** The lock-screen line for driving: the next turn and its distance, then the arrival time and what is left. */
     private fun driveNotice(r: GuideRoute, along: Double) {
         val d = drive ?: return
@@ -652,7 +679,7 @@ class MapGuide : Service(), LocationListener {
                 }
             }
             update.put("gap", gap).put("along", along).put("off", off)
-            notifications.notify(GUIDE_NOTICE, notice(if (off) "Off route" else "${max(0.0, r.metres - along).roundToInt()} m to go"))
+            if (route != null) walkNotice(r, along) else notifications.notify(GUIDE_NOTICE, notice("Arrived"))
         } else if (recording && previous == null) notifications.notify(GUIDE_NOTICE, notice("Recording"))
         GuideControl.send(update)
     }

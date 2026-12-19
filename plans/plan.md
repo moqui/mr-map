@@ -70,8 +70,8 @@ Short names in the tables:
 | Plan a hike with via points | OM: `ruler_router.cpp` | **Works**: StarterPlan "Plan a hike with via points" | P1 |
 | GPX import and export | OM: `libs/kml/serdes_gpx.cpp` | **Works**: StarterPlan "GPX keeps track segments …" | P1 |
 | KML / KMZ import | OM: `serdes_gpx.cpp`, `bookmark_helpers.cpp` | **Missing** | P2 |
-| Bookmarks in named lists | OM: `BookmarkCategoriesFragment.kt` · GM: [You](https://mobbin.com/flows/87956590-b25c-4980-92dc-d5e172c96552) | **Partly**: saved pins and destination history (StarterMap). No lists | P1 |
-| Bike route | OM: `libs/routing/router.hpp` | **Partly**: Bike mode in the sheet (README). No bike test | P1 |
+| Bookmarks in named lists | OM: `BookmarkCategoriesFragment.kt` · GM: [You](https://mobbin.com/flows/87956590-b25c-4980-92dc-d5e172c96552) | **Works**: Bookmarks (3 tests: save to a list, new list, move, rename, hide and show, show on map, export GPX and KML, delete, old pins join Saved), [P1 drive check](android-release.md#p1-drive-on-the-emulator) step 6 | P1 |
+| Bike route | OM: `libs/routing/router.hpp` | **Works**: DriveMore "Bike: … the cycle path, not the motorway …" (bike speeds, Start guides as a bike), [P1 drive check](android-release.md#p1-drive-on-the-emulator) step 7 | P1 |
 | Hiking route layer (marked trails) | OM: `maplayer/Mode.java` (hiking, cycling layers) | **Partly**: trails highlight on search. No marked-route overlay | P2 |
 | Edit the map (OSM) | OM: `EditorFragment.java` | **Missing** | P2 |
 
@@ -88,15 +88,15 @@ Short names in the tables:
 | Voice with the screen locked, over Bluetooth | OM: `TtsPlayer.java` | **Partly**: `MapGuide.kt` uses `USAGE_ASSISTANCE_NAVIGATION` and audio focus. No phone test | P0 |
 | Real drive in a real car | — | **Not done** | P0 |
 | Speed limit, red over the limit | OM: `SpeedLimitView.kt` · GM: [Starting navigation](https://mobbin.com/flows/d86212fa-6491-479f-bd6a-b641182430e8) | **Works**: DriveFlow (speed shows) | P1 |
-| Lanes | OM: `LanesView.java` | **Partly**: drawn where data has lanes. No test | P1 |
+| Lanes | OM: `LanesView.java` | **Works** where the map has lanes (OpenStreetMap `turn:lanes`, chosen per turn as in OM `lanes_recommendation.cpp`): DriveMore "Lanes …". Overture tiles have no lanes, so most roads show none and the emulator drive showed none ([P1 drive check](android-release.md#p1-drive-on-the-emulator) step 1) | P1 |
 | Arrival side, then parking nearby | GM: [Drive](https://mobbin.com/flows/7311aba7-b5eb-4614-9fda-a3e820206a95) | **Works**: DriveFlow "Arrival" | P1 |
-| Traffic colors and traffic ETA | OM: off by default (`traffic_manager.cpp`) · GM: [Drive](https://mobbin.com/flows/7311aba7-b5eb-4614-9fda-a3e820206a95) | **Partly**: DriveFlow with a fake server; HERE in `MapRoad.js`. Not checked live | P1 |
-| Faster route offer during the drive | GM: [Drive](https://mobbin.com/flows/7311aba7-b5eb-4614-9fda-a3e820206a95) | **Partly**: in README. No test | P1 |
+| Traffic colors and traffic ETA | OM: off by default (`traffic_manager.cpp`) · GM: [Drive](https://mobbin.com/flows/7311aba7-b5eb-4614-9fda-a3e820206a95) | **Works** in tests: MapRoad.spec.js "Traffic from HERE through the server" (a stand-in HERE v7 answer), DriveFlow "Traffic and reports …", DriveMore "Faster route …"; on the emulator with crowd speeds ([P1 drive check](android-release.md#p1-drive-on-the-emulator) step 3: red jam, later arrival). The live HERE check is yours (section 4) | P1 |
+| Faster route offer during the drive | GM: [Drive](https://mobbin.com/flows/7311aba7-b5eb-4614-9fda-a3e820206a95) | **Works**: DriveMore "Faster route during the drive …" (a jam after Start, kept stops, one tap), [P1 drive check](android-release.md#p1-drive-on-the-emulator) step 3 | P1 |
 | Police, crash, hazard reports; "Still there?" | GM: [Adding a report](https://mobbin.com/flows/43be898e-75de-4464-a7c2-621404aa0b27), [Report detail](https://mobbin.com/flows/814e0239-1624-47d5-93de-df6d0dd40398) | **Works**: `MapRoad.spec.js` (server), DriveFlow "one-tap reporting" | P1 |
 | Agency feeds: UDOT, WZDx, city dispatch | — | **Works**: `MapRoad.spec.js` "Feeds: …". UDOT key set | P1 |
-| Speed cameras | OM: `speed_camera_manager.cpp` | **Partly**: OSM cameras in `MapRoad.js`. No test | P1 |
-| Search along route, add stop | GM: [Searching along route](https://mobbin.com/flows/bf9d3e63-8348-404e-aa5a-6b13d21ae74b), [Adding a stop](https://mobbin.com/flows/bbaabf92-6f06-47c2-901b-f7e816d48f0e) | **Partly**: "Along route" button (DriveFlow). Results not tested | P1 |
-| Next turn in the notification | GM: [Live Activities](https://mobbin.com/flows/76379bad-c786-49fe-949d-bc5dfb70553e) | **Partly**: in README and `MapGuide.kt`. No test | P1 |
+| Speed cameras | OM: `speed_camera_manager.cpp` | **Works**: MapRoad.spec.js "Speed cameras from OpenStreetMap …" (server tiles from Overpass), DriveMore "… a speed camera ahead shows and is said", [P1 drive check](android-release.md#p1-drive-on-the-emulator) step 2. Off in the countries that ban them | P1 |
+| Search along route, add stop | GM: [Searching along route](https://mobbin.com/flows/bf9d3e63-8348-404e-aa5a-6b13d21ae74b), [Adding a stop](https://mobbin.com/flows/bbaabf92-6f06-47c2-901b-f7e816d48f0e) | **Works**: DriveFlow "Search along the route …", DriveMore "Search along the route: rows rank by the time each stop adds …" (the stop reroutes; a passed stop is not routed to again), [P1 drive check](android-release.md#p1-drive-on-the-emulator) step 4 | P1 |
+| Next turn in the notification | GM: [Live Activities](https://mobbin.com/flows/76379bad-c786-49fe-949d-bc5dfb70553e) | **Works** on the emulator: [P1 drive check](android-release.md#p1-drive-on-the-emulator) step 5 (drive) and step 7 (bike ride: the turn and its distance on the lock screen). No phone test | P1 |
 | Android Auto | OM: `car/screens/NavigationScreen.java` | **Missing** | P2 |
 
 ### 2.4 Search
@@ -125,7 +125,7 @@ Short names in the tables:
 | Elevation with the region | OM: `libs/map/isolines_manager.cpp` | **Works**: StarterElevation | P1 |
 | Offline voice | OM: `TtsPlayer.java` | **Works**: StarterMap "Decode the offline voice bank" | P0 |
 | "Not downloaded here" warning before a trip | GM: [Downloading an offline map](https://mobbin.com/flows/b4a17018-73a1-4d86-90d6-1e1b8fc17913) | **Works**: SafeHike "The trip check…", StarterCorridor "Start warns…", [safe hike check](android-release.md#safe-hike-on-the-emulator) step 3 | P0 |
-| Map updates and "out of date" notice | OM: `libs/storage/storage.cpp` (diffs) · GM: [Downloading a map](https://mobbin.com/flows/4e3a1b54-4606-4ffb-b02d-faea984fb655) (expires unless updated) | **Missing** | P1 |
+| Map updates and "out of date" notice | OM: `libs/storage/storage.cpp` (diffs) · GM: [Downloading a map](https://mobbin.com/flows/4e3a1b54-4606-4ffb-b02d-faea984fb655) (expires unless updated) | **Works**: MapUpdate (3 tests: an older map stays complete and readable, one tap updates all, a paused update keeps the old map, old tiles go after). An update gets the whole section again: no diffs as in OM. No emulator check: the installed catalog release is current | P1 |
 | Wi-Fi only setting | GM: [Downloading an offline map](https://mobbin.com/flows/b4a17018-73a1-4d86-90d6-1e1b8fc17913) | **Missing** | P2 |
 | Browse cache, stream off | — | **Works**: StarterStream "Keep downloaded tiles after clearing browsing cache" | P2 |
 
@@ -141,7 +141,7 @@ One agent at a time, in this order. Each release ends with an APK you can update
 | 2 | **SOS** | Emergency contacts (no account needed); hold button with 5 s countdown and cancel; SMS with a map link first, server push second; not sent / sent / seen; practice mode | Tests: SMS intent with coordinates; push to the server; states shown; airplane mode gives SMS-only and says so | Practice SOS to a real contact. Then one real SOS to a test contact, with data off | L |
 | 3 | **Hike safe** | Send my position by SMS (offline); "not downloaded here" check before Start; walking compass; bike test | Tests: SMS text has coordinates and a link; trip check names the missing area | A real 2-h hike in airplane mode: route, off-route warning, record, follow back | M |
 | 4 | **History and alerts** | Share timeline; place alerts arrive and leave; low-battery alert; privacy zones | Tests: synthetic GPS into a place and out; alert sent once; zone hides points | 2 phones, 1 week: alerts come, zone hides home area | L |
-| 5 | **Daily use** | Place card hours, phone, website (Overture); bookmark lists; map update notice; lanes test; ETA share on a drive | Tests per feature | One week of daily use | M |
+| 5 | **Daily use** | Place card hours, phone, website (Overture); bookmark lists; map update notice; lanes test; ETA share on a drive (0.1.46: lists, lanes, cameras, faster route, along route, bike, notification, map updates) | Tests per feature | One week of daily use | M |
 | 6 | **Extras** | Android Auto; KML/KMZ; Wi-Fi only; E2E encryption; OSM edits | Tests per feature | Android Auto in a car | L |
 
 P0 order: 0 → 1 → 2 → 3. Nothing in 4–6 starts before 1–3 pass on a real phone.
@@ -152,6 +152,7 @@ P0 order: 0 → 1 → 2 → 3. Nothing in 4–6 starts before 1–3 pass on a re
 |---|---|---|
 | Merge PR moqui/mr-moqui#297 | The bot cannot merge | Circles on the live server (release 1) |
 | Phone checks: drive, hike, 2-phone share, SOS | Only a real phone proves it | Each release |
+| Live HERE traffic check on the server | Specs use a stand-in HERE answer; only the live server has the key | Traffic row |
 | Name 1–3 test emergency contacts | SOS must reach a real person | Release 2 |
 | A second phone, or a friend's | 2-phone tests | Releases 1, 2, 4 |
 

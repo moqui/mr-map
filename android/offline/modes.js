@@ -55,10 +55,25 @@ window.modeRouter = (() => {
         }
         const flags = JSON.stringify(parse(props.road_flags) || []) + JSON.stringify(parse(props.access_restrictions) || []);
         const surface = (parse(props.road_surface) || []).map(r => r?.value || r).join(" ");
-        const lanes = Array.isArray(parse(props.lanes)) ? parse(props.lanes) : null;
-        return {limit, link: String(props.subclass || "") === "link" || /is_link/.test(flags), toll: /toll/i.test(flags) || props.toll === true,
+        // Lanes: OpenStreetMap turn:lanes ("left|through|through;right"), per direction where tagged, or an array of
+        // lanes [{turns: [...]}] from a source that has them. Which lanes to use is chosen per turn (drive.js).
+        const lanes = laneList(props["turn:lanes"] ?? props.turn_lanes ?? props.lanes),
+            lanesForward = laneList(props["turn:lanes:forward"] ?? props.turn_lanes_forward),
+            lanesBackward = laneList(props["turn:lanes:backward"] ?? props.turn_lanes_backward);
+        return {limit, lanesForward, lanesBackward, link: String(props.subclass || "") === "link" || /is_link/.test(flags), toll: /toll/i.test(flags) || props.toll === true,
             unpaved: props.class === "track" || /unpaved|gravel|dirt|ground|sand|grass/i.test(surface), lanes,
             highway: props.class === "motorway" || (props.class === "trunk" && String(props.subclass || "") !== "link")};
+    }
+    // A lane list from turn:lanes text or a JSON array: [{turns: ["left"]}, {turns: ["through", "right"]}]; a lane
+    // with no arrows ("" or "none") has turns []. Anything else is no lane data.
+    function laneList(v) {
+        if (v == null || v === "") return null;
+        let list = typeof v === "string" && /^[a-z_;| ]*\|[a-z_;| ]*$|^[a-z_;]+$/i.test(v.trim()) ? v.split("|") : parse(v);
+        if (!Array.isArray(list) || !list.length || list.length > 12) return null;
+        const turns = t => String(t || "").split(";").map(w => w.trim().toLowerCase()).filter(w => w && w !== "none");
+        list = list.map(l => typeof l === "string" ? {turns: turns(l)} :
+            l && typeof l === "object" ? {turns: (Array.isArray(l.turns) ? l.turns : Array.isArray(l.directions) ? l.directions : []).flatMap(turns)} : null);
+        return list.every(Boolean) && list.some(l => l.turns.length) ? list : null;
     }
     // One graph for all three modes from the tile pieces. `project(lat, lon)` gives the map's local metres.
     function build(pieces, project) {
@@ -217,7 +232,11 @@ window.modeRouter = (() => {
     // Drive time in seconds from one point to many (no turn rules): a node Dijkstra, then the part of each target's
     // edge. A target off the network, or out of reach, gets null.
     function times(graph, mode, from, targets, opts = {}) {
-        const limit = opts.limit ?? 250, start = snap(graph, mode, from, limit);
+        // Both ends snap to the main connected network, as route() does: the closest way to a place is often a lone
+        // parking aisle or driveway that joins nothing, and no time reaches it.
+        const limit = opts.limit ?? 250, parts = components(graph, mode), root = parts.main;
+        const near = p => { const s = snap(graph, mode, p, limit); return !s || root === null || parts.of(s.e) === root ? s : snap(graph, mode, p, limit, root) || s; };
+        const start = near(from);
         if (!start) return targets.map(() => null);
         const out = new Map();
         for (const e of graph.edges) {
@@ -239,7 +258,7 @@ window.modeRouter = (() => {
             for (const [m, t] of out.get(n) || []) if (c + t < (best.get(m) ?? Infinity)) { best.set(m, c + t); push(c + t, m); }
         }
         return targets.map(p => {
-            const s = snap(graph, mode, p, limit);
+            const s = near(p);
             if (!s) return null;
             if (s.e === start.e) return Math.abs(split(s).lb - S.lb) / v;
             const T = split(s), w = edgeSpeed(s.e, mode, opts) / 3.6, m = s.e.rules[mode].mask;
@@ -351,6 +370,16 @@ window.modeRouter = (() => {
     }
     // Names that are only a road class, never spoken or shown as a street.
     const generic = /^(footway|path|pedestrian|residential|unclassified|tertiary|secondary|primary|trunk|motorway|cycleway|track|bridleway|service|living_street|unknown)$/i;
+    // The lanes of an edge in the direction the route drives it: turn:lanes:forward or :backward, else turn:lanes on
+    // a one-way road (OpenStreetMap tags the lanes of a two-way road per direction).
+    function laneOf(e, shape) {
+        if (!e || !shape?.length) return null;
+        const a = e.shape[0], z = e.shape.at(-1), p = shape[0], q = shape.at(-1);
+        const forward = Math.hypot(p[0] - a[0], p[1] - a[1]) + Math.hypot(q[0] - z[0], q[1] - z[1]) <=
+            Math.hypot(p[0] - z[0], p[1] - z[1]) + Math.hypot(q[0] - a[0], q[1] - a[1]);
+        const mask = e.rules?.drive?.mask;
+        return (forward ? e.lanesForward : e.lanesBackward) || (e.lanes && mask === (forward ? 1 : 2) ? e.lanes : null);
+    }
     function result(mode, legs, start, end) {
         const line = [];
         for (const l of legs) for (const p of l.shape) { const q = line.at(-1); if (!q || q[0] !== p[0] || q[1] !== p[1]) line.push(p); }
@@ -363,7 +392,7 @@ window.modeRouter = (() => {
             seconds += l.time + turn; free += base + turn;
             if (l.time > base * 1.05) traffic = true;
             parts.push({offset, length: l.length, edge: e, seg: e?.seg || "", name: l.name, cls: e?.cls || "unknown", link: !!e?.link,
-                highway: !!e?.highway, limit: e?.limit || null, lanes: e?.lanes || null, toll: !!e?.toll, unpaved: !!e?.unpaved,
+                highway: !!e?.highway, limit: e?.limit || null, lanes: laneOf(e, l.shape), toll: !!e?.toll, unpaved: !!e?.unpaved,
                 speed: l.length / Math.max(.1, l.time) * 3.6, free: e ? e.speeds[mode] : null});
             offset += l.length;
         }

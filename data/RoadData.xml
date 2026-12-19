@@ -3,10 +3,15 @@
     and the feeds per region. The keyless WZDx feeds come from the USDOT WZDx Feed Registry
     (datahub.transportation.gov 69qe-yiui, needapikey false, no token in the URL). A feed with a key names the server
     property that holds it (keyName): set it on the server, never here. With no key set, the job skips that feed and
-    its status says so. Speed cameras and police come from driver reports only. -->
+    its status says so. Police come from driver reports and city feeds; speed cameras from driver reports and OpenStreetMap. -->
 <entity-facade-xml type="seed">
     <moqui.service.job.ServiceJob jobName="import_MapIncidentFeeds" description="Read the road-agency incident and work zone feeds that are due"
             serviceName="mr.map.MapRoadServices.import#IncidentFeeds" cronExpression="0 0/5 * * * ?" paused="N" transactionTimeout="1800"/>
+    <!-- Speed cameras: OpenStreetMap highway=speed_camera by z10 tile, read from an Overpass API only by the server
+        (mr_map_camera_overpass_url, else mr_map_hours_overpass_url, else overpass-api.de); mr_map_camera_source=off
+        stops all reads. -->
+    <moqui.service.job.ServiceJob jobName="fill_MapCameraTiles" description="Read queued speed camera tiles from OpenStreetMap"
+            serviceName="mr.map.MapRoadServices.fill#CameraTiles" cronExpression="30 * * * * ?" paused="N" transactionTimeout="600"/>
     <moqui.service.job.ServiceJob jobName="expire_MapRoadData" description="Expire road reports and delete old reports, speeds and votes"
             serviceName="mr.map.MapRoadServices.expire#RoadData" cronExpression="0 0/10 * * * ?" paused="N" transactionTimeout="600"/>
     <!-- Utah: the UDOT Traffic API (events: crashes, closures, road work). Free with a developer key from
