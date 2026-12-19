@@ -74,6 +74,18 @@ The SOS screen shows each contact's state: waiting to send, sent, delivered (onl
 **Practice** sends a text that starts with "TEST, not an emergency" to the contacts you pick.
 **I am safe** sends "I am safe" to every contact and ends the share.
 See the [SOS check](plans/android-release.md#sos-on-two-emulators).
+
+## Safe hikes
+
+**Text my position** (on **SOS**, on **My location** and on the walking guidance sheet) texts your coordinates, accuracy, time, battery and a map link.
+Pick people from your SOS contacts or from the phone's contacts. The phone asks you to confirm, then the text goes by SMS with no data.
+Without **Allow texts**, the message app opens and you tap Send. Airplane mode turns off the cell radio: turn it off to text. Wi-Fi and mobile data can stay off.
+Before **Start**, MR Map checks the route against your downloads. When a part has no downloaded map, or a hike has no elevation, **Not downloaded here** names the parts.
+Tap **Download missing parts** to get all of them in one tap, or **Start anyway**. Only complete downloads and the bundled samples count; the browsing cache does not.
+**Compass** (the map rail) shows your heading, and the bearing and distance to the destination or to a point you pick on the map.
+The position dot shows your heading as a cone. With no compass sensor the cone uses the GPS course while you move. A figure-8 hint shows when the sensor needs calibration.
+The walking guidance sheet and its lock screen notification show the battery level, with a warning at 20 %.
+See the [safe hike check](plans/android-release.md#safe-hike-on-the-emulator).
 See the [coverage review](plans/gaps.md) and [HEMP scenarios](hemp/scenario/).
 
 On launch, Android requests a fresh location while the app is in use. Allow precise location for walking.

@@ -3,8 +3,23 @@
 // and tells the server when it can: the SOS share and trail for contacts with an account, pushes, and seen. A server
 // step that fails waits in a queue on this phone and goes when the server answers; it never stops the texts.
 window.mapClockHour12=()=>window.mapClock && typeof window.mapClock.h24==="boolean"?!window.mapClock.h24:undefined;
+// "Text my position": the words of one text, plain ASCII so it stays in few parts. fix: {latitude, longitude, accuracy,
+// time}. Coordinates first: they work on any phone with no data; the map link opens where the reader has data.
+window.mapPositionText=({name="",fix=null,battery=null,now=Date.now(),hour12}={})=>{
+    const f=v=>Number(v).toFixed(5);
+    const who=String(name||"").normalize("NFKD").replace(/[^\x20-\x7e]/g,"").trim().slice(0,60)||"MR Map user";
+    const clock=ms=>new Date(Number(ms)).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit",hour12}).replace(/\s/g," ");
+    const power=Number.isFinite(battery)&&battery>=0&&battery<=100?", battery "+Math.round(battery)+"%":"";
+    if(!fix || !Number.isFinite(fix.latitude) || !Number.isFinite(fix.longitude))
+        return "Position of "+who+": not known yet (no GPS fix) at "+clock(now)+power+".";
+    const lat=f(fix.latitude),lon=f(fix.longitude);
+    const acc=Number.isFinite(fix.accuracy)?" accuracy "+Math.round(fix.accuracy)+" m":"";
+    const age=Math.floor((now-(fix.time||now))/60000);
+    return "Position of "+who+": "+lat+","+lon+acc+" at "+clock(fix.time||now)+(age>=2?" ("+age+" min old)":"")+power+
+        ". Map: https://www.openstreetmap.org/?mlat="+lat+"&mlon="+lon+"#map=16/"+lat+"/"+lon;
+};
 window.mapSosPage=({field,panel,escape,button,render,host=window.moquiDesktop,
-    invoke=(command,args)=>window.__TAURI_INTERNALS__.invoke(command,args),request=window.fetch.bind(window),native=window.mapSos})=>{
+    invoke=(command,args)=>window.__TAURI_INTERNALS__.invoke(command,args),request=window.fetch.bind(window),native=window.mapSos,geo=navigator.geolocation})=>{
     const $=s=>field.querySelector(s);
     const MAX=10;
     const clock=ms=>new Date(Number(ms)).toLocaleTimeString([], {hour:"numeric",minute:"2-digit",hour12:window.mapClockHour12()});
@@ -33,15 +48,24 @@ window.mapSosPage=({field,panel,escape,button,render,host=window.moquiDesktop,
                 enqueue({op:"start",clientEventId:run.batch,practice:!!run.practice,keys:(run.contacts||[]).map(c=>c.key),startedAt:run.startedAt,fix:run.fix||null,battery:run.battery??null});
             if(run && !run.endedAt && !run.practice && view!=="running" && view!=="form")return running();
             if(view==="home")return home();
+            if(view==="position")return position();
         }
         if(m.run)run=m.run;
+        if(m.type==="position"||m.type==="position-sms")return positionHeard(m);
+        if(m.type==="picked" && view==="position"){
+            const phone=String(m.phone||"").replace(/[\s().-]/g,"");
+            if(m.error||!/^\+?[0-9]{3,15}$/.test(phone))return position("No phone number was picked.");
+            if(!pos.extra.some(c=>c.phone===phone) && pos.extra.length<MAX)pos.extra.push({key:"p"+Date.now().toString(36)+pos.extra.length,name:String(m.name||phone).slice(0,100),phone});
+            pos.picks.add(pos.extra.find(c=>c.phone===phone).key);
+            return position();
+        }
         if(m.type==="picked"){
             if(m.error||!m.phone)return contactForm(draft||{},"No phone number was picked.");
             return contactForm({...(draft||{}),name:m.name||draft?.name||"",phone:m.phone},"");
         }
-        if(m.type==="sms-permission"){facts.sms=!!m.granted;return home(m.granted?"Texts now go by themselves.":"Texts open the message app. You tap Send.");}
+        if(m.type==="sms-permission"){facts.sms=!!m.granted;if(view==="position")return position();return home(m.granted?"Texts now go by themselves.":"Texts open the message app. You tap Send.");}
         if(m.type==="hold-cancelled")return view==="practice"?practice("Not sent."):home("Not sent.");
-        if(m.type==="error")return note(m.message);
+        if(m.type==="error")return view==="position"?position(m.message):note(m.message);
         if(m.type==="held"){
             enqueue({op:"start",clientEventId:m.run.batch,practice:!!m.practice,keys:(m.run.contacts||[]).map(c=>c.key),startedAt:m.run.startedAt});
             return running();
@@ -141,7 +165,8 @@ window.mapSosPage=({field,panel,escape,button,render,host=window.moquiDesktop,
             '<p>Add up to '+MAX+' emergency contacts first. They get a text with your position when you send an SOS.</p>';
         html+='<small>'+escape(texts)+'</small>';
         if(facts.telephony!==false && !facts.sms)html+=act("allow","sms","Allow texts","item")+
-            '<small>MR Map sends texts only when you hold SOS or practice, only to your contacts.</small>';
+            '<small>MR Map sends texts only when you hold SOS, practice or text your position, only to the people you pick.</small>';
+        html+=act("position","sms","Text my position","item")+'<small>Not an SOS: your coordinates and a map link by text, with no data.</small>';
         html+=act("contacts","contacts",n?"Emergency contacts · "+n:"Add emergency contacts","item")+
             (n?act("practice","school","Practice","item"):"")+
             act("call","call","Call "+(facts.emergency||"emergency services"),"item")+
@@ -226,6 +251,79 @@ window.mapSosPage=({field,panel,escape,button,render,host=window.moquiDesktop,
         show("SOS practice","Only the contacts you pick",act("home","arrow_back","SOS"),html);
         field.querySelectorAll('.sos-sheet input[data-key]').forEach(box=>box.onchange=()=>{if(box.checked)picks.add(box.dataset.key);else picks.delete(box.dataset.key);});
     }
+    // ----- Text my position: one text to the people picked, from this phone with no data (MapSos.kt "text-position") -----
+    const pos={picks:new Set(),extra:[],fix:null,finding:false,sent:null,asked:0};
+    function locate(){
+        if(!geo?.getCurrentPosition){pos.finding=false;return;}
+        pos.finding=true;
+        const got=p=>{pos.finding=false;const c=p.coords;
+            if([c.latitude,c.longitude].every(Number.isFinite))pos.fix={latitude:c.latitude,longitude:c.longitude,accuracy:c.accuracy,time:p.timestamp||Date.now()};
+            if(view==="position")position();};
+        // a fresh fix first; with none in 20 s, the last one the phone has, with its age in the text
+        geo.getCurrentPosition(got,()=>geo.getCurrentPosition(got,()=>{pos.finding=false;if(view==="position")position();},
+            {enableHighAccuracy:false,maximumAge:Infinity,timeout:1000}),{enableHighAccuracy:true,maximumAge:30000,timeout:20000});
+    }
+    const positionWords=()=>window.mapPositionText({name:settings().name||account?.name||"",fix:pos.fix,battery:facts.battery,hour12:window.mapClockHour12()});
+    function positionOpen(){
+        view="position";pos.sent=null;
+        if(!pos.finding && (!pos.fix || Date.now()-pos.fix.time>60000))locate();
+        ask("status");
+        position();
+    }
+    function position(message=""){
+        view="position";
+        const s=settings(),people=[...s.contacts,...pos.extra];
+        let html=message?'<p role="status">'+escape(message)+'</p>':"";
+        if(pos.sent){
+            for(const c of pos.sent.contacts){
+                const st=pos.sent.states[c.key]||"queued";
+                html+='<div class="share-line"><span>'+escape(c.name)+'<small>'+escape(c.phone)+'</small><small>'+escape(posLabel(st,pos.sent.codes[c.key]))+'</small></span></div>';
+            }
+            html+=act("position-again","sms","Text my position again","item")+act("home","arrow_back","SOS","item");
+            return show("Text my position",pos.sent.mode==="composer"?"In your message app":"Sent from this phone",act("home","arrow_back","SOS"),html);
+        }
+        html+='<p class="sos-preview">'+escape(pos.finding && !pos.fix?"Finding your position…":positionWords())+'</p>';
+        if(pos.finding && pos.fix)html+='<small>Getting a fresher fix…</small>';
+        html+=facts.telephony===false?'<small>This device cannot send texts.</small>':
+            '<small>'+escape(facts.sms?"The text goes from this phone by itself, with no data. You confirm first.":"The text opens your message app. You tap Send.")+'</small>';
+        if(facts.telephony!==false && !facts.sms)html+=act("allow","sms","Allow texts","item");
+        if(facts.airplane)html+='<p role="alert">Airplane mode is on. Texts need the cell network: turn airplane mode off. Wi-Fi and mobile data can stay off.</p>';
+        for(const c of people)html+='<label class="approx"><input type="checkbox" data-pos="'+escape(c.key)+'" '+(pos.picks.has(c.key)?"checked":"")+'> '+
+            escape(c.name)+' <small>'+escape(c.phone)+'</small></label>';
+        if(!people.length)html+='<p>Pick who gets your position.</p>';
+        html+=act("position-pick","contacts","Pick from phone contacts","item");
+        html+=act("position-send","send","Text my position"+(pos.picks.size?" · "+pos.picks.size:""),"primary");
+        show("Text my position",pos.fix?"Your position, from GPS":"No position yet",act("home","arrow_back","SOS"),html);
+        field.querySelectorAll('.sos-sheet input[data-pos]').forEach(box=>box.onchange=()=>{
+            if(box.checked)pos.picks.add(box.dataset.pos);else pos.picks.delete(box.dataset.pos);
+            const send=field.querySelector('[data-act="sos-position-send"]');
+            if(send)send.lastChild.textContent="Text my position"+(pos.picks.size?" · "+pos.picks.size:"");
+        });
+    }
+    // one text, no retries (that is SOS): a failed one says so and Text my position again sends a new one
+    // SmsManager's RESULT_ERROR_RADIO_OFF (2): airplane mode, or the cell radio off
+    const posLabel=(state,code)=>state==="failed"?(code===2?"Not sent: the cell radio is off (airplane mode)":"Not sent. Check the signal, then text again."):label(state);
+    function positionSend(){
+        const people=[...settings().contacts,...pos.extra].filter(c=>pos.picks.has(c.key) && c.phone);
+        if(!people.length)return position("Pick at least one person.");
+        if(facts.telephony===false)return position("This device cannot send texts.");
+        if(!pos.fix && pos.finding)return position("Still finding your position. Try again in a few seconds.");
+        const batch="pos-"+Date.now();
+        const contacts=people.slice(0,MAX).map(c=>({key:c.key,name:c.name,phone:c.phone}));
+        pos.asked=batch;
+        if(!ask("text-position",{batch,text:positionWords(),contacts}))return position("Texts need the MR Map app on Android.");
+        position("Confirm on the phone's screen.");
+    }
+    function positionHeard(m){
+        if(m.batch!==pos.asked && m.batch!==pos.sent?.batch)return;
+        if(m.type==="position"){
+            if(m.state==="cancelled")return position("Not sent.");
+            const contacts=[...settings().contacts,...pos.extra].filter(c=>(m.keys||[]).includes(c.key));
+            pos.sent={batch:m.batch,mode:m.state==="composer"?"composer":"sms",contacts,codes:{},
+                states:Object.fromEntries(contacts.map(c=>[c.key,m.state==="composer"?"composer":"queued"]))};
+        }else if(pos.sent && m.key){pos.sent.states[m.key]=pos.sent.states[m.key]==="delivered"?"delivered":m.state;pos.sent.codes[m.key]=m.code;}
+        if(view==="position")position();
+    }
     const label=state=>({queued:"Waiting to send",sent:"Text sent",failed:"Not sent yet, trying again",delivered:"Text delivered",composer:"In your message app: tap Send"})[state]||"Waiting to send";
     function running(){
         view="running";
@@ -265,6 +363,9 @@ window.mapSosPage=({field,panel,escape,button,render,host=window.moquiDesktop,
         if(key==="open"||key==="home")return key==="open"?open():home();
         if(key==="close"){view="";return;}
         if(key==="allow")return ask("ask-sms");
+        if(key==="position"||key==="position-again")return positionOpen();
+        if(key==="position-pick")return ask("pick")||position("No contacts app here.");
+        if(key==="position-send")return positionSend();
         if(key==="call")return ask("dial");
         if(key==="contacts")return contacts();
         if(key==="pick"){draft={};return ask("pick")||contactForm({},"No contacts app here. Type the contact.");}

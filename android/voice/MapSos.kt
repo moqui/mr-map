@@ -142,6 +142,7 @@ internal class MapSos(private val activity: MainActivity) {
             "forget" -> { SosStore.forget(activity); SosControl.send(status()) }
             "resend" -> { SosService.poke(activity, "resend"); SosControl.send(status()) }
             "compose" -> SosRun.compose(activity)
+            "text-position" -> PositionText.ask(activity, m)
             "dial" -> dial()
             "settings" -> runCatching {
                 activity.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -156,6 +157,7 @@ internal class MapSos(private val activity: MainActivity) {
         .put("telephony", activity.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY_MESSAGING))
         .put("emergency", SosRun.emergencyNumber(activity))
         .put("battery", SosRun.battery(activity) ?: JSONObject.NULL)
+        .put("airplane", android.provider.Settings.Global.getInt(activity.contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 0) == 1)
         .put("h24", android.text.format.DateFormat.is24HourFormat(activity))
 
     private fun dial() {
@@ -576,7 +578,7 @@ internal object Texts {
         if (!send(c, run.optString("batch"), key, one.optString("phone"), text, kind)) SosStore.state(c, run.optString("batch"), key, "failed", -1, kind)
     }
 
-    private fun send(c: Context, batch: String, key: String, phone: String, text: String, kind: String): Boolean = try {
+    fun send(c: Context, batch: String, key: String, phone: String, text: String, kind: String): Boolean = try {
         val sms = if (Build.VERSION.SDK_INT >= 31) c.getSystemService(SmsManager::class.java) else @Suppress("DEPRECATION") SmsManager.getDefault()
         val parts = sms.divideMessage(text)
         val sent = ArrayList<PendingIntent>()
@@ -603,6 +605,70 @@ internal object Texts {
 }
 
 /**
+ * "Text my position" (plans/plan.md 2.2): one text, worded by the page, to the people the person picked. The page
+ * cannot send by itself: with SEND_SMS this phone asks first in its own dialog (names, numbers and the words), else the
+ * message app opens and the person taps Send there. The same SmsManager path and reports as SOS, kind "position".
+ */
+internal object PositionText {
+    private val PHONE = Regex("^\\+?[0-9]{3,15}$")
+    private const val MAX = 10
+
+    fun ask(activity: MainActivity, m: JSONObject) {
+        val batch = m.optString("batch").takeIf { it.matches(Regex("^pos-[0-9]{1,16}$")) } ?: return
+        // printable ASCII only, at most 4 SMS parts: the page words it so
+        val text = m.optString("text").filter { it in ' '..'~' }.take(600)
+        val list = m.optJSONArray("contacts") ?: JSONArray()
+        val people = (0 until minOf(list.length(), MAX)).mapNotNull { i ->
+            val one = list.optJSONObject(i) ?: return@mapNotNull null
+            val phone = one.optString("phone").replace(Regex("[\\s().-]"), "")
+            if (!phone.matches(PHONE)) null else Triple(one.optString("key").take(40), one.optString("name").take(100), phone)
+        }
+        if (text.isBlank() || people.isEmpty()) {
+            SosControl.send(JSONObject().put("type", "error").put("message", "Pick someone with a phone number.")); return
+        }
+        val keys = JSONArray(people.map { it.first })
+        if (!SosRun.canText(activity)) {
+            val separator = if (Build.MANUFACTURER.equals("samsung", true)) "," else ";"
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + people.joinToString(separator) { Uri.encode(it.third) }))
+                .putExtra("sms_body", text)
+            runCatching { activity.startActivity(intent) }
+                .onSuccess { SosControl.send(JSONObject().put("type", "position").put("batch", batch).put("state", "composer").put("keys", keys)) }
+                .onFailure { SosControl.send(JSONObject().put("type", "error").put("message", "No text message app on this phone.")) }
+            return
+        }
+        val who = people.joinToString("\n") { "${it.second.ifBlank { it.third }} · ${it.third}" }
+        var answered = false
+        val answer = { send: Boolean ->
+            if (!answered) {
+                answered = true
+                if (!send) SosControl.send(JSONObject().put("type", "position").put("batch", batch).put("state", "cancelled"))
+                else {
+                    SosControl.send(JSONObject().put("type", "position").put("batch", batch).put("state", "sending").put("keys", keys))
+                    for ((key, _, phone) in people) {
+                        if (!Texts.send(activity, batch, key, phone, text, "position")) state(batch, key, "failed", -1)
+                    }
+                    Log.i(TAG, "Position text $batch to ${people.size} people")
+                }
+            }
+        }
+        val dialog = android.app.AlertDialog.Builder(activity)
+            .setTitle("Text your position?")
+            .setMessage("To:\n$who\n\n$text")
+            .setPositiveButton("Send") { _, _ -> answer(true) }
+            .setNegativeButton("Cancel") { _, _ -> answer(false) }
+            .setOnDismissListener { answer(false) }
+            .create()
+        dialog.show()
+        dialog.window?.let { if (Build.VERSION.SDK_INT >= 31) it.setHideOverlayWindows(true) }
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.filterTouchesWhenObscured = true
+    }
+
+    fun state(batch: String, key: String, state: String, code: Int) {
+        SosControl.send(JSONObject().put("type", "position-sms").put("batch", batch).put("key", key).put("state", state).put("code", code))
+    }
+}
+
+/**
  * A text's reports: sent (or failed, with the network's code) when its last part leaves the phone, delivered only when
  * the network's delivery report says complete for each part. No report, no "delivered".
  */
@@ -615,15 +681,19 @@ class SosSms : BroadcastReceiver() {
         val prefs = context.getSharedPreferences("map-sos-parts", Context.MODE_PRIVATE)
         val tag = "$batch|$key|$kind|${intent.action}"
         if (kind == "update") { Log.i(TAG, "SOS update text to $key: ${intent.action} $resultCode"); return }
+        // a "Text my position" text has no SOS run: its states go to the page only
+        val mark = { state: String, code: Int ->
+            if (kind == "position") PositionText.state(batch, key, state, code) else SosStore.state(context, batch, key, state, code, kind)
+        }
         when (intent.action) {
             "ORG.MOQUI.MAP.SOS_SENT" -> {
                 if (resultCode != Activity.RESULT_OK) {
                     prefs.edit().remove(tag).apply()
-                    SosStore.state(context, batch, key, "failed", resultCode, kind)
+                    mark("failed", resultCode)
                     return
                 }
                 val n = prefs.getInt(tag, 0) + 1
-                if (n >= parts) { prefs.edit().remove(tag).apply(); SosStore.state(context, batch, key, "sent", 0, kind) }
+                if (n >= parts) { prefs.edit().remove(tag).apply(); mark("sent", 0) }
                 else prefs.edit().putInt(tag, n).apply()
             }
             "ORG.MOQUI.MAP.SOS_DELIVERED" -> {
@@ -634,7 +704,7 @@ class SosSms : BroadcastReceiver() {
                 // GSM TP-Status 0 (complete) or CDMA's 0; anything else is no proof
                 if (status != 0) return
                 val n = prefs.getInt(tag, 0) + 1
-                if (n >= parts) { prefs.edit().remove(tag).apply(); SosStore.state(context, batch, key, "delivered", 0, kind) }
+                if (n >= parts) { prefs.edit().remove(tag).apply(); mark("delivered", 0) }
                 else prefs.edit().putInt(tag, n).apply()
             }
         }

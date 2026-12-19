@@ -106,6 +106,55 @@ test("Directions come back without asking to save streets, and a stalled read en
         if(geo)Object.defineProperty(navigator,"geolocation",geo);
     }
 });
+test("Start warns when the route leaves the downloaded maps and downloads the missing parts in one tap; the compass aims at the end",async()=>{
+    const pm=vectorMaps.PMTiles,decode=vectorMaps.decode,fake=syntheticTiles();
+    const geo=Object.getOwnPropertyDescriptor(navigator,"geolocation"),old=window.moquiDesktop;
+    const input=get("input");
+    try{
+        vectorMaps.PMTiles=fake.PM;vectorMaps.decode=fake.decode;
+        window.moquiDesktop={packages:{overture:()=>{throw Error("not used");}}};
+        Object.defineProperty(navigator,"geolocation",{configurable:true,value:{getCurrentPosition(ok){ok({coords:{latitude:LAT,longitude:LON1,accuracy:5}});},
+            watchPosition(){return 1;},clearWatch(){}}});
+        get('[data-act="cancel-start"]')?.click();get('[data-act="clear"]')?.click();
+        input.value=LAT+", "+LON2;input.dispatchEvent(new Event("input"));get('[data-act="pick0"]').click();get('[data-act="directions"]').click();
+        await waitFor(()=>get('[data-act="guide"]') || /Could not/.test(get("h2")?.textContent||""));
+        get('[data-act="mode-walk"]')?.click();
+        // the streets came from streamed tiles, not a download: Start names what is missing and offers it
+        get('[data-act="guide"]').click();
+        await waitFor(()=>get("h2")?.textContent==="Not downloaded here");
+        const sheet=get(".content").textContent;
+        assert.ok(/This route has no downloaded map: 2 of 2 parts are missing\./.test(sheet),sheet);
+        assert.ok(sheet.includes("With no signal"),sheet);
+        assert.ok(get(".trip-missing li").textContent.includes("· map"));
+        assert.ok(get('[data-act="trip-anyway"]'));
+        // one tap: the background download gets every missing part; when it is done the route is back
+        get('[data-act="trip-get"]').click();
+        const job=JSON.parse(mapTransfer.commands.filter(c=>c.startsWith("{")).at(-1));
+        assert.deepEqual(job.parts.map(p=>p.id),["trip-road-512--13","trip-road-513--13"]);
+        await waitFor(()=>get('[data-act="pause-section"]'));
+        mapTransfer.report("running","Route · -0.52, 20.48 · Map · 50.0%");
+        mapTransfer.report("done","Region available offline");
+        await waitFor(()=>get('[data-act="guide"]'));
+        // the compass: the phone's heading on the dial, and the bearing and distance to the route end
+        get('[data-act="compass"]').click();
+        assert.equal(get("h2").textContent,"Compass");
+        assert.equal(mapHeading.sent.filter(m=>m.type==="start").at(-1).latitude,LAT);
+        mapHeading.say({type:"heading",heading:90,accuracy:3});
+        await tick();await tick();
+        assert.ok(get(".compass-read").textContent.startsWith("90° E"),get(".compass-read").textContent);
+        assert.ok(/km · bearing 90° E · ahead|m · bearing 90° E · ahead/.test(get(".compass-aim").textContent),get(".compass-aim").textContent);
+        assert.equal(get(".compass-rose").getAttribute("transform"),"rotate(-90.0)");
+        assert.equal(get(".compass-goal").getAttribute("display"),"inline");
+        mapHeading.say({type:"accuracy",accuracy:0});
+        await tick();await tick();
+        assert.ok(get(".compass-hint").textContent.includes("figure 8"));
+        get('[data-act="explore"]').click();
+        get('[data-act="clear"]')?.click();
+    }finally{
+        vectorMaps.PMTiles=pm;vectorMaps.decode=decode;window.moquiDesktop=old;
+        if(geo)Object.defineProperty(navigator,"geolocation",geo);
+    }
+});
 test("Car rules: no footways, one-way streets, turn restrictions and speed limits",()=>{
     // A synthetic square block near 0°, 0°: nodes A (west) and B (east) joined by a short footway, a one-way
     // street and a longer two-way loop through C and D.

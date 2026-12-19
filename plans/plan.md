@@ -63,8 +63,8 @@ Short names in the tables:
 | Find water (springs, streams) | OM: `libs/search/processor.cpp` | **Works**: StarterPlan "Water chip lists springs and streams" | P0 |
 | Record a track, survive a restart | OM: `TrackRecordingService.java` | **Works**: StarterPlan "Record a private track", StarterRestart | P0 |
 | Follow a recorded track back | OM: `TrackRecordingService.java` | **Works**: StarterPlan "follow it with off-track warnings" | P0 |
-| My coordinates, readable, to text out | OM: `SharingUtils.java` (share my location) | **Partly**: coordinates search (StarterSearch). No "send my position" by SMS | P0 |
-| Compass / heading on the map | OM: `SensorHelper.java` | **Partly**: heading lens in drive (StarterJourney). No walking compass test | P1 |
+| My coordinates, readable, to text out | OM: `SharingUtils.java` (share my location) | **Works**: SafeHike "Text my position…" (SMS with coordinates, accuracy, time, battery, map link; the phone confirms), [safe hike check](android-release.md#safe-hike-on-the-emulator) steps 1–2. No phone test | P0 |
+| Compass / heading on the map | OM: `SensorHelper.java` | **Works**: SafeHike "Compass…", StarterCorridor "…the compass aims at the end", [safe hike check](android-release.md#safe-hike-on-the-emulator) step 4. No phone test | P1 |
 | Elevation profile, climb, descent | OM: `ElevationProfileChart.java` | **Works**: StarterPlan, StarterElevation | P1 |
 | Contour lines | OM: `libs/map/isolines_manager.cpp` | **Works**: StarterElevation "shows contours and heights" | P1 |
 | Plan a hike with via points | OM: `ruler_router.cpp` | **Works**: StarterPlan "Plan a hike with via points" | P1 |
@@ -124,7 +124,7 @@ Short names in the tables:
 | Size before download | OM: `DownloaderFragment.java` · GM: [Downloading a map](https://mobbin.com/flows/4e3a1b54-4606-4ffb-b02d-faea984fb655) | **Works**: StarterElevation "names its elevation size" | P1 |
 | Elevation with the region | OM: `libs/map/isolines_manager.cpp` | **Works**: StarterElevation | P1 |
 | Offline voice | OM: `TtsPlayer.java` | **Works**: StarterMap "Decode the offline voice bank" | P0 |
-| "Not downloaded here" warning before a trip | GM: [Downloading an offline map](https://mobbin.com/flows/b4a17018-73a1-4d86-90d6-1e1b8fc17913) | **Partly**: "Partial map coverage" text. No trip check | P0 |
+| "Not downloaded here" warning before a trip | GM: [Downloading an offline map](https://mobbin.com/flows/b4a17018-73a1-4d86-90d6-1e1b8fc17913) | **Works**: SafeHike "The trip check…", StarterCorridor "Start warns…", [safe hike check](android-release.md#safe-hike-on-the-emulator) step 3 | P0 |
 | Map updates and "out of date" notice | OM: `libs/storage/storage.cpp` (diffs) · GM: [Downloading a map](https://mobbin.com/flows/4e3a1b54-4606-4ffb-b02d-faea984fb655) (expires unless updated) | **Missing** | P1 |
 | Wi-Fi only setting | GM: [Downloading an offline map](https://mobbin.com/flows/b4a17018-73a1-4d86-90d6-1e1b8fc17913) | **Missing** | P2 |
 | Browse cache, stream off | — | **Works**: StarterStream "Keep downloaded tiles after clearing browsing cache" | P2 |

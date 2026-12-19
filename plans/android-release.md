@@ -169,3 +169,20 @@ Check the texts in the friend's message app and in the sender's sent texts (`con
 
 Airplane mode also turns off the cell radio, so no text can go: say so, and use the emergency call.
 Delivery reports depend on the network: the emulator's modem may give none, and then the screen stays at "sent".
+
+## Safe hike on the emulator
+
+Use the release APK, synthetic positions on a public trail and emulator numbers only. Never text a real number.
+Fixes go through the test location provider (`cmd location providers set-test-provider-location gps`), one a second.
+On these emulators a text to `+15551234567` comes back to the same phone's inbox.
+
+| Step | Check |
+| --- | --- |
+| 1 | Turn on airplane mode. **Text my position** says the cell radio is off. A text that fails says "Not sent: the cell radio is off". |
+| 2 | Turn airplane mode off, and Wi-Fi and mobile data off. **Text my position** to the emulator number. The text arrives with the coordinates, accuracy, time, battery and the map link. |
+| 3 | Plan a route outside the downloads with data on. **Start** shows **Not downloaded here** with the missing parts. **Download missing parts** gets them. **Start** then goes straight to guidance. |
+| 4 | Set the emulator's magnetometer and accelerometer (`adb emu sensor set`). **Compass** shows the heading, the bearing and the distance. A low accuracy shows the figure-8 hint. |
+| 5 | Turn data off. Start a walk on a bundled trail. Lock the screen. Replay a 2-hour hike: two rests, one 90 m detour, the battery from 80 % to 15 %. The `MapGuide` log has "Off route" and the way back. The notification shows the metres to go and the battery. The app process is the same at the end. |
+
+The emulator check does not cover a real GPS receiver, a real magnetometer near metal, a real cell network or vendor battery limits.
+

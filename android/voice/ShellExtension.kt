@@ -29,6 +29,7 @@ import kotlin.concurrent.thread
 internal class ShellExtension(private val activity: MainActivity) : DefaultLifecycleObserver {
     private val main = Handler(Looper.getMainLooper())
     private val sos = MapSos(activity)
+    private val compass = MapCompass(activity)
     private val worker = Executors.newSingleThreadExecutor()
     @Volatile private var current: Request? = null
     private var asking = false
@@ -87,6 +88,7 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
         TransferControl.attach(view,activity)
         GuideControl.attach(view,activity)
         sos.attach(view)
+        compass.attach(view)
         WebViewCompat.addWebMessageListener(view, "localDirections", setOf("http://moqui-shell.localhost")) {
             _, message, _, top, reply ->
             if (!top) return@addWebMessageListener

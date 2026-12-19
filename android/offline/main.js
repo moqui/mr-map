@@ -23,6 +23,9 @@
     const home = () => { center=size.map(v=>v/2); zoom=.82; };
     const toast = msg => { const area=$(".notice"); if(!area) return; clearTimeout(toastId); area.textContent=msg; toastId=setTimeout(()=>area.textContent="",5500); };
     const render = () => { if(!frame) frame=requestAnimationFrame(draw); };
+    // The heading (compass.js, MapCompass.kt): read while the app is in front and the map knows where you are.
+    const compass=window.mapCompass?.create({onChange:()=>render()});
+    document.addEventListener("visibilitychange",()=>{if(document.hidden)compass?.stop();else if(gps && Date.now()-fixTime<120000)compass?.start(degrees(gps));});
     const canvas0 = () => field.querySelector("canvas") || field;
     // While driving the map turns so the car's heading is up (bearing, radians clockwise from north) and the car sits
     // low on the screen (anchor). Everything drawn goes through pixel(), so labels and markers stay upright.
@@ -330,7 +333,21 @@
             ctx.beginPath();ctx.arc(0,0,19,0,Math.PI*2);ctx.fillStyle="#ffffffe0";ctx.fill();
             ctx.beginPath();ctx.moveTo(0,-15);ctx.lineTo(11,11);ctx.lineTo(0,5);ctx.lineTo(-11,11);ctx.closePath();
             ctx.fillStyle="#1967dc";ctx.fill();ctx.lineWidth=2;ctx.strokeStyle="white";ctx.stroke();ctx.restore();
-        }else marker(outside?project(outside.latitude,outside.longitude):gps,"#186eda",8);
+        }else{
+            const me=outside?project(outside.latitude,outside.longitude):gps,h=compass?.state.heading;
+            if(compass && me && !compass.on && !document.hidden)compass.start(degrees(me));
+            // The heading: a cone and an arrow head on the dot, from the compass (compass.js), else the GPS course.
+            if(me && h!=null){
+                const [x,y]=pixel(me);
+                ctx.save();ctx.translate(x,y);ctx.rotate(h*Math.PI/180-bearing);
+                ctx.beginPath();ctx.moveTo(0,0);ctx.arc(0,0,36,-Math.PI/2-.42,-Math.PI/2+.42);ctx.closePath();
+                ctx.fillStyle=compass.state.source==="gps"?"#186eda33":"#186eda55";ctx.fill();
+                ctx.beginPath();ctx.moveTo(0,-20);ctx.lineTo(7,-10);ctx.lineTo(-7,-10);ctx.closePath();ctx.fillStyle="#186eda";ctx.fill();
+                ctx.restore();
+            }
+            marker(me,"#186eda",8);
+        }
+        compassUpdate();
         if(planning){
             const radius=candidate.km*500*zoom;
             const [u,v]=pixel(center);
@@ -385,11 +402,62 @@
         const h=Math.sin((c-a)*rad/2)**2+Math.cos(a*rad)*Math.cos(c*rad)*Math.sin((d-b)*rad/2)**2;
         return metres(12742000*Math.asin(Math.sqrt(Math.min(1,h))))+" straight line";
     }
+    // The battery on the guidance sheet of a walk or hike, with a warning at 20 % (Battery Status API in the WebView).
+    let battery=null;
+    navigator.getBattery?.().then(b=>{
+        const update=()=>{battery={level:Math.round(b.level*100),charging:b.charging};
+            if(tracking && tab==="explore" && $('[data-act="stop-guide"]') && !driving())explore();};
+        update();b.addEventListener("levelchange",update);b.addEventListener("chargingchange",update);
+    }).catch(()=>{});
+    const batteryText=()=>!battery?"":" · Battery "+battery.level+"%"+(battery.charging?" (charging)":battery.level<=20?" · Low: text your position now":"");
+    const guideHere=()=>(window.mapSos?button("sos-position","sms","Text my position"):"")+(compass?button("compass","explore","Compass"):"");
+    // "Text my position" (sos.js) and the compass, where the sheet shows my position.
+    const hereActions=()=>(window.mapSos?button("sos-position","sms","Text my position"):"")+(compass?button("compass","explore","Compass"):"");
+    let compassTarget=null,compassAim=false;
+    const here=()=>gps && Date.now()-fixTime<120000?degrees(gps):outside?[outside.latitude,outside.longitude]:null;
+    function compassGoal(){
+        if(compassTarget)return compassTarget;
+        const end=itinerary?.line?.length?{name:picked?.name||"Route end",point:itinerary.line.at(-1)}:null;
+        const goal=end||(picked && picked.name!=="My location"?picked:destination);
+        return goal?.point?{name:goal.name||"Destination",point:goal.point}:null;
+    }
+    function compassView(){
+        tab="compass";
+        const me=here();
+        compass.start(me||undefined);
+        const goal=compassGoal();
+        const ticks=Array.from({length:12},(_,i)=>'<line x1="0" y1="-92" x2="0" y2="'+(i%3?-84:-78)+'" transform="rotate('+i*30+')"/>').join("");
+        const letters=[["N",0],["E",90],["S",180],["W",270]].map(([t,a])=>'<text transform="rotate('+a+') translate(0 -62) rotate('+(-a)+')"'+(t==="N"?' class="north"':"")+'>'+t+'</text>').join("");
+        panel("Compass",goal?"To "+goal.name:"Pick a point, or choose a destination",
+            button("compass-pick","add_location","Pick a point")+(compassTarget?button("compass-clear","close","Clear point"):"")+
+                (window.mapSos?button("sos-position","sms","Text my position"):"")+button("explore","map","Map"),
+            '<div class="compass-box"><svg class="compass-dial" viewBox="-100 -100 200 200" role="img" aria-label="Compass">'+
+            '<g class="compass-rose"><circle r="92"/>'+ticks+letters+'</g>'+
+            '<g class="compass-goal" display="none"><path d="M0,-99 L8,-80 L-8,-80Z"/></g>'+
+            '<path class="compass-me" d="M0,-50 L12,8 L0,-2 L-12,8Z"/></svg>'+
+            '<p class="compass-read" aria-live="polite"></p><p class="compass-aim"></p><small class="compass-hint"></small></div>');
+        compassUpdate();
+    }
+    function compassUpdate(){
+        const dial=$(".compass-dial");
+        if(!dial || !compass)return;
+        const s=compass.state,h=s.heading,me=here(),goal=compassGoal(),turnTo=h??0;
+        dial.querySelector(".compass-rose").setAttribute("transform","rotate("+(-turnTo).toFixed(1)+")");
+        const aim=goal && me?mapCompass.aim(h,me,degrees(goal.point)):null;
+        const g=dial.querySelector(".compass-goal");
+        // SVG has no hidden attribute: display it is
+        g.setAttribute("display",aim?"inline":"none");
+        if(aim)g.setAttribute("transform","rotate("+(aim.bearing-turnTo).toFixed(1)+")");
+        $(".compass-read").textContent=h==null?(s.source==="none"?"No compass":"Heading: waiting…"):Math.round(h)+"° "+mapCompass.cardinal(h)+(s.source==="gps"?" · GPS course":"");
+        $(".compass-aim").textContent=!goal?"":!me?"No GPS fix yet: tap Locate for the distance and bearing.":
+            metres(aim.distance)+" · bearing "+Math.round(aim.bearing)+"° "+mapCompass.cardinal(aim.bearing)+(aim.side?" · "+aim.side:"");
+        $(".compass-hint").textContent=mapCompass.hint(s)+(h==null && s.source!=="none"?" North is up until the heading comes.":"");
+    }
     function explore(){
         tab="explore";
         if(outside){
             panel("My location",outside.label,
-                button("data","map","Maps")+button("share","share","Share pin"));
+                button("data","map","Maps")+button("share","share","Share pin")+hereActions());
         }else if(destination){
             panel("Choose a starting point","To "+destination.name+" · Search or tap the map",
                 button("route-gps","my_location","My location","primary")+button("cancel-start","close","Cancel"));
@@ -410,13 +478,13 @@
             tripSheet();
         }else if(itinerary) {
             panel(cueText || metres(itinerary.metres)+" · "+Math.ceil(itinerary.metres/75)+" min walk",
-                itinerary.plan?"Planned hike · "+distanceLabel(from.point)+" to start":
+                (itinerary.plan?"Planned hike · "+distanceLabel(from.point)+" to start":
                 itinerary.track?picked.name+" · Track · "+distanceLabel(from.point)+" to start":
                 itinerary.trail?picked.name+(itinerary.loop?" · Loop":" · Mapped section")+" · "+distanceLabel(from.point)+" to start":
                 itinerary.approach?"To mapped path · "+metres(itinerary.approach)+" from "+picked.name:
                 itinerary.unmapped?from.name+" → "+picked.name:
-                from.name+" → "+picked.name+" · "+metres(itinerary.startGap)+" to start · Route ends "+metres(itinerary.endGap)+" from pin",
-                (tracking?button("stop-guide","pause","Stop GPS")+button("mute","volume_up",muted?"Unmute":"Mute"):button("guide","navigation","Start","primary"))+
+                from.name+" → "+picked.name+" · "+metres(itinerary.startGap)+" to start · Route ends "+metres(itinerary.endGap)+" from pin")+(tracking?batteryText():""),
+                (tracking?button("stop-guide","pause","Stop GPS")+button("mute","volume_up",muted?"Unmute":"Mute")+guideHere():button("guide","navigation","Start","primary"))+
                 (!tracking && itinerary.reverse?button("reverse-trail","swap_horiz","Reverse"):"")+
                 (tracking?"":button("preview-route","directions_car","3D preview"))+button("steps","format_list_numbered","Steps")+button("clear","close","End route"),
                 (itinerary.unmapped?.end||itinerary.unmapped?.start?"<p>"+escape([itinerary.unmapped.start?"The first "+metres(itinerary.unmapped.start)+" from the start":"",
@@ -431,7 +499,7 @@
                 (from?button("walk","directions_walk","Walk here","primary"):button("directions",far?"directions_car":"directions_walk","Directions","primary"))+
                 (!from && picked.name!=="My location"?button("drive-start","navigation","Start"):"")+
                 (place?placeLinks(picked):"")+
-                button("save","bookmark",pins.some(p=>coord(p.point)===coord(picked.point))?"Remove":"Save")+button("route-from","flag","Route from")+button("share","share","Share","",false)+trailActions(picked),
+                button("save","bookmark",pins.some(p=>coord(p.point)===coord(picked.point))?"Remove":"Save")+button("route-from","flag","Route from")+button("share","share","Share","",false)+trailActions(picked)+(picked.name==="My location"?hereActions():""),
                 (waterKind(picked.kind)?'<p class="water-note">'+escape(waterNote(picked.kind))+"</p>":"")+
                 (place?placeFacts(picked):""));
             if(place && picked.drive==null && gps && Date.now()-fixTime<=60000)cardDrive(picked);
@@ -852,8 +920,8 @@
             escape(step.label+(step.name && !/^(footway|path|residential|service|unknown)$/i.test(step.name)?" onto "+step.name:""))+'</span></div>'+
             (n.then?'<small>Then '+'<span class="icon">'+(turnIcons[n.then.cue]||"straight")+'</span></small>':""):
             '<span class="icon turn">navigation</span><div><b>'+escape(cueText||"Follow the route")+'</b></div>';
-        panel(duration(time),metres(left)+" · Arrive "+clock(time),
-            button("stop-guide","close","Exit","primary")+button("mute",muted?"volume_off":"volume_up",muted?"Unmute":"Mute")+button("steps","format_list_numbered","Steps"),"");
+        panel(duration(time),metres(left)+" · Arrive "+clock(time)+(r.mode==="drive"?"":batteryText()),
+            button("stop-guide","close","Exit","primary")+button("mute",muted?"volume_off":"volume_up",muted?"Unmute":"Mute")+button("steps","format_list_numbered","Steps")+(r.mode==="drive"?"":guideHere()),"");
     }
     function hideBanner(){const b=$(".nav-banner");if(b)b.hidden=true;}
     // ---- Driving: drive times, the Drive sheet, guidance, traffic and reports (plans/drive-ux.md) ----
@@ -1035,7 +1103,7 @@
         itinerary=t.routes.drive;
         fit([...itinerary.line,picked.point]);explore();
         planModes(t,null,["walk","bike"]);
-        if(autostart)startGuide();
+        if(autostart)tripGate(itinerary).then(ok=>{if(ok)startGuide();});
     }
     function alternativesHtml(t){
         const alts=t.alternatives||[];
@@ -1584,6 +1652,7 @@
         $('[data-act="get-missing"]').onclick=()=>confirmDownload({lat,lon,name:"Map section",km:6});
     }
     function select(p){
+        if(compassAim){compassAim=false;compassTarget={name:p.name==="Dropped pin"?"Picked point":p.name||"Picked point",point:p.point.slice()};return compassView();}
         if(trip?.adding && itinerary && !tracking){
             trip.adding=false;trip.stops.push({name:p.name||"Stop",point:p.point.slice()});
             const t=trip,mode=t.mode,walk=t.routes.walk;
@@ -2521,7 +2590,7 @@
                 picked={name:"My location",kind:"GPS ±"+metres(accuracy),point:gps};
                 explore();
                 panel("My location",regionName+" · "+label,
-                    button("share","share","Share pin"));
+                    button("share","share","Share pin")+hereActions());
             }else select({name:"My location",kind:"GPS ±"+metres(accuracy),point:gps});
         },failed,{enableHighAccuracy:true,timeout:15000,maximumAge:0});
     }
@@ -2585,6 +2654,7 @@
         watch=navigator.geolocation.watchPosition(pos=>{
             if(id!==guideId)return;
             const {latitude,longitude,accuracy}=pos.coords;
+            compass?.fix(pos.coords);
             const p=project(latitude,longitude);
             if(accuracy<=30 && !inside(p) && !itinerary.mode?.match(/drive|bike/)){stopGuide();explore();return toast("Outside this map. Guidance stopped.");}
             if(waitingForStart && accuracy<=30){
@@ -2649,7 +2719,7 @@
         if(!tracking && key!=="voice-test" && !key.startsWith("play-"))walkGuide.silence();
         if(!["route-gps","get-walk"].includes(key))locationRequest++;
         if(key.startsWith("person-"))return people?.handle(key.slice(7));
-        if(key.startsWith("sos-")){if(key==="sos-open"){tab="people";$("input")?.blur();field.classList.add("people-open");}return sos?.handle(key.slice(4));}
+        if(key.startsWith("sos-")){if(key==="sos-open"||key==="sos-position"){tab="people";$("input")?.blur();field.classList.add("people-open");}return sos?.handle(key.slice(4));}
         if(/^(alt-|avoid-|along|alongpick-|send-|rep-yes-|rep-no-)/.test(key) || ["add-stop","report","back-drive","overview","recenter","take-faster","skip-faster","retry-drive","arrive-parking","drive-start","drive-notify"].includes(key))return driveAction(key);
         if(key==="close" && field.classList.contains("people-open"))return explore();
         if(outside && key==="saved")leaveOverview();
@@ -2713,7 +2783,12 @@
             trip.adding=true;return toast("Tap the map or search to add a stop.");
         case "retry-section":if(lastJob){const job=lastJob;lastJob=null;return backgroundJob(job);}return regions();
         case "stop-guide":stopGuide();return explore();
-        case "guide":return startGuide();
+        case "guide":return tripGate(itinerary).then(ok=>{if(ok)return startGuide();});
+        case "trip-anyway":if(itinerary)itinerary.checked=true;return startGuide();
+        case "trip-get":return tripGet();
+        case "compass":return compass?compassView():toast("Compass unavailable.");
+        case "compass-pick":compassAim=true;explore();return toast("Tap the map to pick a point for the compass.");
+        case "compass-clear":compassTarget=null;return compassView();
         case "trip-save":return (async()=>{
             const route=itinerary;
             if(!route?.line?.length)return;
@@ -3019,7 +3094,9 @@
             }else if(sectionJob){
                 sectionJob=null;
                 if(update.state==="done"){hoursWait=0;hoursSweep();}
-                if(visible || $('[data-act="show-section"]'))regions();
+                // a download from the trip check: back to the route, which checks again at Start
+                if(tripMissing?.waiting && tripMissing.route===itinerary){tripMissing.waiting=false;if(visible)explore();}
+                else if(visible || $('[data-act="show-section"]'))regions();
                 toast(update.label||"Check downloads in Maps.");
             }
         };
@@ -3079,6 +3156,44 @@
             ()=>sectionMenu(child,[...path,node])));
     }
     // The download names its elevation size before it starts. The size comes from the source file headers.
+    // Before Start (plans/plan.md 2.5): the parts of the route with no downloaded map, or no elevation on a hike
+    // (tripcheck.js), and all of them in one tap. Start anyway goes on as before; a checked route is not asked again.
+    let tripMissing=null;
+    async function tripCheckRoute(route){
+        const line=route.line.map(p=>degrees(p)),mode=discovery.downloadMode(route);
+        const parts=discovery.tripSections(line,mode);
+        const sections=(await streetStream.sections()).map(s=>({bounds:s.bounds,elevation:s.elevation,complete:streetStream.complete(s)}));
+        return tripCheck.check({line,parts,sections,areas:bundled.map(a=>a.bounds),elevation:mode==="hike",
+            height:(lat,lon)=>window.terrain?.height?.(lat,lon)??null});
+    }
+    async function tripGate(route){
+        if(!route?.line?.length || route.checked || !window.tripCheck || !window.streetStream || tracking)return true;
+        let result=null,problem="";
+        try{result=await tripCheckRoute(route);}catch(error){problem=String(error?.message||error).slice(0,200);}
+        if(route!==itinerary)return false;
+        if(result?.ok){route.checked=true;return true;}
+        tripMissing={route,result,waiting:false};
+        const back=button("explore","arrow_back","Back");
+        if(!result){
+            panel("Downloads not checked",problem,button("trip-anyway","navigation","Start anyway","primary")+back,
+                "<p>MR Map could not check this route against your downloads. Download its area in Maps before you go.</p>");
+            return false;
+        }
+        const size=result.download.reduce((n,p)=>n+streetStream.ranges(p.bounds).reduce((t,b)=>t+b.count,0),0);
+        panel("Not downloaded here",result.download.length+" part"+(result.download.length===1?"":"s")+" to download · about "+size.toLocaleString()+" tiles",
+            button("trip-get","download","Download missing parts","primary")+button("trip-anyway","navigation","Start anyway")+back,
+            tripCheck.words(result,metres).map(t=>"<p>"+escape(t)+"</p>").join("")+
+            '<ul class="trip-missing">'+result.download.slice(0,8).map(p=>"<li>"+escape(p.name+(result.map.includes(p)?" · map":"")+(result.elevation.includes(p)?" · elevation":""))+"</li>").join("")+
+            (result.download.length>8?"<li>"+(result.download.length-8)+" more</li>":"")+"</ul>"+
+            "<p>Use Wi-Fi. The download goes on in the background.</p>");
+        return false;
+    }
+    function tripGet(){
+        const m=tripMissing;
+        if(!m?.result || m.route!==itinerary)return explore();
+        m.waiting=true;
+        return installSections(m.result.download,()=>{if(m.route===itinerary)explore();else regions();});
+    }
     function confirmSection(parts,back){
         const total=parts.reduce((n,p)=>n+streetStream.ranges(p.bounds).reduce((s,b)=>s+b.count,0),0);
         panel("Download offline",parts.length>3?parts.length+" route sections":parts.map(p=>p.name).join(", "),"",
@@ -3455,7 +3570,7 @@
             button("find-Coffee","local_cafe","Coffee")+button("find-Grocery","local_grocery_store","Grocery")+button("find-Parking","local_parking","Parking")+
             button("find-EV charging","ev_station","EV charging")+button("find-Trails","hiking","Trails")+button("find-Water","water_drop","Water")+button("hike","route","Plan hike")+button("track","fiber_manual_record","Record")+button("find-Hot springs","hot_tub","Hot springs")+button("find-Museum","museum","Museums")+'</div></div>'+
             button("near-center","refresh","Search this area","area-refresh")+
-            '<aside class="rail">'+button("gps","my_location","Locate","round",false)+button("plus","add","Zoom in","round",false)+button("minus","remove","Zoom out","round",false)+button("home","center_focus_strong","Reset","round",false)+(sos?.available?'<button type="button" class="round sos-rail" aria-label="SOS" data-act="sos-open">SOS</button>':"")+'</aside>'+
+            '<aside class="rail">'+button("gps","my_location","Locate","round",false)+button("plus","add","Zoom in","round",false)+button("minus","remove","Zoom out","round",false)+button("home","center_focus_strong","Reset","round",false)+(compass?button("compass","explore","Compass","round",false):"")+(sos?.available?'<button type="button" class="round sos-rail" aria-label="SOS" data-act="sos-open">SOS</button>':"")+'</aside>'+
             '<section class="panel"><div class="ruler"></div><span class="tile-state" hidden></span><div class="credit">© OpenStreetMap contributors · Overture · ANNCSU</div><div class="notice" role="status"></div><div class="alert" role="alert" hidden></div><button type="button" class="sheet-grip" aria-label="Show list" aria-expanded="false"><span></span></button><div class="content"></div><nav>'+
             button("explore","explore","Explore")+button("saved","bookmarks","Saved")+'<button type="button" data-act="people">'+icon("group")+'<span id="people-status">People</span></button></nav></section>';
         $("canvas").setAttribute("aria-label","Street map of "+regionName);

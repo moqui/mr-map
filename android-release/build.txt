@@ -1,2 +1,2 @@
 Use framework revision 9cac7449edb7b08bb0b3bc311ab07c2f126e60b0. Apply android-release/framework.patch in the framework root before building the Android app.
-Use version 0.1.43 in the Android build configuration.
+Use version 0.1.44 in the Android build configuration.

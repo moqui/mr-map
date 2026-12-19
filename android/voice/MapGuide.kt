@@ -464,9 +464,11 @@ class MapGuide : Service(), LocationListener {
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP), flags)
         val stop = PendingIntent.getService(this, GUIDE_NOTICE, Intent(this, MapGuide::class.java).setAction("stop"), flags)
         val driving = route?.mode == "drive"
+        // on a walk or hike the battery shows on the lock screen too, with a warning at 20 %
+        val power = if (driving) "" else SosRun.battery(this)?.let { if (it <= 20) " · Battery $it%, low" else " · Battery $it%" } ?: ""
         return Notification.Builder(this, if (driving) DRIVE_CHANNEL else GUIDE_CHANNEL)
             .setContentTitle(title ?: if (route != null) (if (driving) "Driving guidance" else "Walking guidance") else "Recording track")
-            .setContentText(text).setSmallIcon(android.R.drawable.ic_menu_directions)
+            .setContentText(text + power).setSmallIcon(android.R.drawable.ic_menu_directions)
             .setCategory(Notification.CATEGORY_NAVIGATION).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, if (driving) "Exit" else "Stop", stop).build()).build()
@@ -544,9 +546,9 @@ class MapGuide : Service(), LocationListener {
         ticker.removeCallbacks(tick)
         if (drive != null) ticker.postDelayed(tick, 250)
         android.util.Log.i("MapGuide", "Guidance started, ${next.lat.size} points, ${next.mode}")
-        // The route and its cues in the log, in lines the log holds: for a simulated drive on a test device.
-        if (next.mode == "drive") {
-            val text = JSONObject().put("metres", next.metres).put("cues", JSONArray(next.cues.map { it.optDouble("offset") })).put("parts", next.parts)
+        // The route and its cues in the log, in lines the log holds: for a simulated drive or hike on a test device.
+        run {
+            val text = JSONObject().put("metres", next.metres).put("cues", JSONArray((if (next.cues.isEmpty()) next.steps else next.cues).map { it.optDouble("offset") })).put("parts", next.parts)
                 .put("line", JSONArray((next.lat.indices).map { JSONArray().put(next.lat[it]).put(next.lon[it]) })).toString()
             val id = System.currentTimeMillis(); val n = (text.length + 2999) / 3000
             for (i in 0 until n) android.util.Log.i("MapGuideRoute", "$id ${i + 1}/$n " + text.substring(i * 3000, min(text.length, (i + 1) * 3000)))
