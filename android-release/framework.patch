@@ -1272,10 +1272,10 @@ index d099592ee..effd092be 100644
              android:exported="false"
 diff --git a/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
 new file mode 100644
-index 000000000..39b2f7a6b
+index 000000000..a27c7522d
 --- /dev/null
 +++ b/crates/moqui-mobile/gen/android/app/src/main/java/org/moqui/mobile/IssueReport.java
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,605 @@
 +// This software is in the public domain under CC0 1.0 Universal plus a Grant of Patent License.
 +package org.moqui.mobile;
 +
@@ -1302,9 +1302,15 @@ index 000000000..39b2f7a6b
 +public final class IssueReport {
 +    private static final String ALIAS = "issue-report-v1";
 +    private static final ExecutorService IO = Executors.newSingleThreadExecutor();
-+    private static final Diagnostics recorder = new Diagnostics();
++    // Each code family names one operation of this app. Other codes record ui.unknown.
++    static final java.util.Map<String,String> OPERATIONS = Diagnostics.table(
++        "I","map.search.submit", "D","map.search.submit",
++        "S","map.search.submit", "U","map.search.submit");
++    private static final Diagnostics recorder = new Diagnostics(OPERATIONS);
 +    static long now() { return System.nanoTime()/1000000L; }
 +    private static final String ENABLED="report-telemetry";
++    /** Diagnostics stay off until the reporter turns them on. A stored choice wins. */
++    static boolean consented(android.content.SharedPreferences prefs) { return prefs.getBoolean(ENABLED,false); }
 +    private static volatile Context application;
 +    private static volatile long revision;
 +    public static synchronized void initialize(Context host) {
@@ -1320,7 +1326,7 @@ index 000000000..39b2f7a6b
 +            try {
 +                android.content.SharedPreferences prefs=app.getSharedPreferences("report-form",0);
 +                String url=bundled(app);
-+                boolean enabled=prefs.getBoolean(ENABLED,true);
++                boolean enabled=consented(prefs);
 +                synchronized(IssueReport.class) {
 +                    if (revision==ticket) recorder.reports(enabled,url,now());
 +                }
@@ -1496,11 +1502,12 @@ index 000000000..39b2f7a6b
 +                if (!dialog.isShowing()) return;
 +                destination=route;
 +                if (route==null) {
++                    recorder.delivered("unavailable");
 +                    status.setText("Issue service unavailable. Update your apps and reopen this form.");
 +                    return;
 +                }
 +                status.setText("Anonymous report to "+Uri.parse(route).getHost());
-+                boolean enabled=owner.getSharedPreferences("report-form",0).getBoolean(ENABLED,true);
++                boolean enabled=consented(owner.getSharedPreferences("report-form",0));
 +                if (enabled && !recorder.matches(recorder.version(),route,now())) recorder.reports(true,route,now());
 +                captured=recorder.version();
 +                preview=enabled?recorder.snapshot(route,now()):"";
@@ -1541,15 +1548,17 @@ index 000000000..39b2f7a6b
 +            String json=data.put("operationId",id).toString();
 +            busy(true);
 +            IO.execute(()->{
-+                boolean ok=send(url,json,id);
++                Delivery result=deliver(url,json,id,-1);
++                recorder.delivered(result.reason());
 +                host.runOnUiThread(()->{
 +                    if (!dialog.isShowing()) return;
-+                    if (ok) {
++                    if (result.outcome==Delivery.DELIVERED) {
 +                        dialog.dismiss();
 +                        Toast.makeText(host,"Report submitted",Toast.LENGTH_SHORT).show();
 +                    } else {
++                        // Keep the text so the reporter can retry.
 +                        busy(false);
-+                        status.setText("No confirmation. Check your connection and retry.");
++                        status.setText(result.message());
 +                    }
 +                });
 +            });
@@ -1610,12 +1619,44 @@ index 000000000..39b2f7a6b
 +        } catch(Exception ignored) { return "Unavailable"; }
 +        return out.toString();
 +    }
++    /** What happened to one report. The editor shows each case with its own message. */
++    static final class Delivery {
++        static final int DELIVERED=0, UNREACHABLE=1, REFUSED=2, UNCONFIRMED=3;
++        final int outcome, status;
++        Delivery(int outcome,int status) { this.outcome=outcome; this.status=status; }
++        String reason() { return new String[]{"delivered","unreachable","refused","unconfirmed"}[outcome]; }
++        String message() {
++            switch (outcome) {
++            case DELIVERED: return "Report submitted";
++            case UNREACHABLE: return "Cannot reach the report server. Check your connection and VPN, then retry.";
++            case REFUSED: return "The report server refused this report. HTTP "+status+".";
++            default: return "No confirmation. Check your connection and retry.";
++            }
++        }
++    }
++    /** Classify an answer from the server. Only an accepted receipt for this operation confirms delivery. */
++    static Delivery receipt(int status,String text,String id) {
++        if (status<200 || status>=300) return new Delivery(Delivery.REFUSED,status);
++        try {
++            if (text==null || text.length()>2048 || text.indexOf(0)>=0) return new Delivery(Delivery.UNCONFIRMED,status);
++            org.json.JSONTokener reader = new org.json.JSONTokener(text);
++            JSONObject receipt = new JSONObject(reader);
++            if (reader.nextClean() != 0) return new Delivery(Delivery.UNCONFIRMED,status);
++            Object accepted=receipt.opt("accepted");
++            if (Boolean.FALSE.equals(accepted)) return new Delivery(Delivery.REFUSED,status);
++            return new Delivery(Boolean.TRUE.equals(accepted) && id.equals(receipt.opt("operationId"))
++                ? Delivery.DELIVERED : Delivery.UNCONFIRMED,status);
++        } catch (Exception malformed) { return new Delivery(Delivery.UNCONFIRMED,status); }
++    }
 +    static boolean send(String endpoint,String json,String id) { return send(endpoint,json,id,-1); }
 +    static boolean send(String endpoint, String json, String id,long token) {
++        return deliver(endpoint,json,id,token).outcome==Delivery.DELIVERED;
++    }
++    static Delivery deliver(String endpoint, String json, String id,long token) {
 +        javax.net.ssl.HttpsURLConnection connection = null;
 +        try {
 +            connection = (javax.net.ssl.HttpsURLConnection)new java.net.URL(endpoint).openConnection();
-+            if (token>=0 && !recorder.register(token,connection)) return false;
++            if (token>=0 && !recorder.register(token,connection)) return new Delivery(Delivery.UNCONFIRMED,0);
 +            connection.setInstanceFollowRedirects(false);
 +            connection.setUseCaches(false);
 +            connection.setConnectTimeout(8000);
@@ -1627,23 +1668,22 @@ index 000000000..39b2f7a6b
 +            connection.setRequestProperty("Content-Type","application/x-www-form-urlencoded; charset=UTF-8");
 +            byte[] bytes = ("packet=" + java.net.URLEncoder.encode(json,"UTF-8")).getBytes(StandardCharsets.UTF_8);
 +            connection.setFixedLengthStreamingMode(bytes.length);
-+            try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
-+            if (connection.getResponseCode() != 200) return false;
++            int status;
++            try {
++                try (OutputStream out = connection.getOutputStream()) { out.write(bytes); }
++                status = connection.getResponseCode();
++            } catch (IOException unreachable) { return new Delivery(Delivery.UNREACHABLE,0); }
++            if (status<200 || status>=300) return new Delivery(Delivery.REFUSED,status);
 +            try (InputStream in = connection.getInputStream()) {
 +                ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 +                byte[] block = new byte[512];
 +                for (int n; (n=in.read(block)) != -1;) {
-+                    if (buffer.size()+n > 2048) return false;
++                    if (buffer.size()+n > 2048) return new Delivery(Delivery.UNCONFIRMED,status);
 +                    buffer.write(block,0,n);
 +                }
-+                String text = buffer.toString("UTF-8");
-+                if (text.indexOf(0) >= 0) return false;
-+                org.json.JSONTokener reader = new org.json.JSONTokener(text);
-+                JSONObject receipt = new JSONObject(reader);
-+                if (reader.nextClean() != 0) return false;
-+                return Boolean.TRUE.equals(receipt.opt("accepted")) && id.equals(receipt.opt("operationId"));
++                return receipt(status,buffer.toString("UTF-8"),id);
 +            }
-+        } catch (Exception unavailable) { return false; }
++        } catch (Exception unconfirmed) { return new Delivery(Delivery.UNCONFIRMED,0); }
 +        finally { if (connection != null) connection.disconnect(); }
 +    }
 +
@@ -1699,6 +1739,23 @@ index 000000000..39b2f7a6b
 +    private String mode, destination;
 +    private boolean scheduled;
 +    private javax.net.ssl.HttpsURLConnection flight;
++    private final java.util.Map<String,String> operations;
++    private String delivery = "";
++
++    Diagnostics() { this(java.util.Collections.<String,String>emptyMap()); }
++    Diagnostics(java.util.Map<String,String> operations) { this.operations = operations; }
++    static java.util.Map<String,String> table(String... pairs) {
++        java.util.Map<String,String> out = new java.util.HashMap<>();
++        for (int i = 0; i < pairs.length; i += 2) out.put(pairs[i], pairs[i+1]);
++        return java.util.Collections.unmodifiableMap(out);
++    }
++    String operation(String code) {
++        String action = operations.get(code.substring(0,1));
++        return action == null ? "ui.unknown" : action;
++    }
++    /** Keep the last delivery reason code while diagnostics are on. */
++    synchronized void delivered(String reason) { if (active(IssueReport.now())) delivery = reason; }
++    synchronized String delivery() { return active(IssueReport.now()) ? delivery : ""; }
 +
 +    synchronized void stop() {
 +        generation++;
@@ -1706,6 +1763,7 @@ index 000000000..39b2f7a6b
 +        recent.clear();
 +        pending = new org.json.JSONArray();
 +        mode = destination = null;
++        delivery = "";
 +        scheduled = false;
 +        if (flight != null) flight.disconnect();
 +        flight = null;
@@ -1742,7 +1800,7 @@ index 000000000..39b2f7a6b
 +        case "R00": case "R01": case "R02":
 +        case "L00": case "L01": case "L02":
 +        case "W00": case "W01": case "W02":
-+            action=code.startsWith("R")?"ui.report.submit":code.startsWith("L")?"ui.list.load":"ui.data.write";
++            action=code.startsWith("R")?"ui.report.submit":operation(code);
 +            if (!code.endsWith("0")) {
 +                step=code.startsWith("R")?"service":"data";
 +                outcome=code.endsWith("1")?"ok":"failed";
@@ -1754,7 +1812,7 @@ index 000000000..39b2f7a6b
 +        case "E03": case "E04": action = "ui.service.request"; step = "service"; outcome = "failed"; break;
 +        default:
 +            if (code.charAt(0) != 'A') {
-+                action = "map.search.submit";
++                action = operation(code);
 +                switch (code.charAt(0)) {
 +                case 'S': step="service"; break;
 +                case 'D': step="data"; break;
