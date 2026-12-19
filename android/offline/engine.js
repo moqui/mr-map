@@ -159,13 +159,21 @@
     function index(data, searchOnly=false) {
         const {project,inside} = projection(data.region);
         const details=window.placeSearch?.rowDetails;
+        const tidy=window.placeSearch?.tidy;
         const points = data.places.map(row => {
             const [name, kind, x, y, fields] = row, meta = details?.(row);
             const p={name,kind,point:[x,y],key:fold(name),category:fold(kind)};
             if(Array.isArray(fields))p.postal=postalRecord(fields);
+            // Address text in capitals from the source reads in title case ("PENNSYLVANIA Avenue" = "Pennsylvania Avenue").
+            if(kind==="Address" && tidy){
+                const cut=name.indexOf(" · ");
+                p.name=cut<0?tidy(name):name.slice(0,cut+3)+tidy(name.slice(cut+3));
+                // The city only: state and country codes stay as they are.
+                if(p.postal)p.postal.locality=[tidy(fields[3]),fields[4],fields[5],fields[6]].filter(Boolean).join(" ");
+            }
             // Business details (brand, category words, address, phone, website, hours) from the map data.
             if(meta)p.meta=data.region?.timeZone && !meta.z?{...meta,z:data.region.timeZone}:meta;
-            const address=meta?.a||(typeof row[7]==="string"?row[7]:"");
+            const address=tidy?tidy(meta?.a||(typeof row[7]==="string"?row[7]:"")):meta?.a||(typeof row[7]==="string"?row[7]:"");
             if(address)p.address=[address,meta?.l||row[5]].filter(Boolean).join(", ");
             return p;
         });

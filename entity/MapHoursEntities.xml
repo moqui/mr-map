@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- OpenStreetMap opening hours for place search (plans/search.md "Opening hours"), cached by map tile. -->
+<entities xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-entity-definition.xsd">
+    <!-- One z12 web map tile of OpenStreetMap features that have opening_hours and a name or brand, as JSON rows
+        [name, lon, lat, opening_hours, brand]. A phone asks for tiles; a missing tile is Pending until the fill job reads
+        it from the hours source (MapHours.js). Ready tiles are read again after 30 days. No user is stored. -->
+    <entity entity-name="MapHoursTile" package="mr.map">
+        <field name="tileKey" type="text-short" is-pk="true"><description>"12/x/y"</description></field>
+        <field name="statusId" type="text-short"><description>Pending, Ready or Failed</description></field>
+        <field name="rowsJson" type="text-very-long"/>
+        <field name="rowCount" type="number-integer"/>
+        <field name="requestedDate" type="date-time"/>
+        <field name="fetchedDate" type="date-time"/>
+        <field name="attemptCount" type="number-integer"/>
+        <field name="lastError" type="text-medium"/>
+        <index name="MAP_HOURS_TILE_STATUS"><index-field name="statusId"/><index-field name="requestedDate"/></index>
+        <index name="MAP_HOURS_TILE_FETCHED"><index-field name="statusId"/><index-field name="fetchedDate"/></index>
+    </entity>
+</entities>

@@ -87,9 +87,10 @@ Type a brand, a business name or a kind of place and tap search. **Starbucks** l
 The search starts at your position, or at the map center, and widens until it finds enough places. It uses only the data on the phone.
 Sort with **Relevance**, **Open now** or **Distance**. Each row shows the category, the distance, open or closed and the address.
 The place card shows the brand, the address, the hours, the phone and the website. Tap **Call**, **Website**, **Share** or **Save**.
-Open and closed come from the phone clock, in the place's time zone. Hours come from OpenStreetMap in region files that include them.
+Open and closed come from the phone clock, in the place's time zone. Hours come from OpenStreetMap, through your signed-in server.
+Downloads keep the hours of their area, so **Open now** works offline. With **Stream map** on, search also gets the hours of streamed places.
 Type a street address, such as **123 s main rd**, at any zoom. The search looks around you and flies to the house number, or to the nearest number on that street.
-Downloaded and streamed Overture places have no hours: the card says so. There are no ratings, reviews or photos. See [place search](plans/search.md).
+Address text in capitals from the map data shows in title case. There are no ratings, reviews or photos. See [place search](plans/search.md).
 
 ## Find nearby places
 

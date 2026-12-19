@@ -459,7 +459,7 @@
             (address?'<p>'+escape(address)+'</p>':"")+
             (now?'<details><summary class="'+(now.open?"open":"closed")+'">'+escape(now.label)+'</summary><ol>'+
                 week.map(line=>'<li>'+escape(line)+'</li>').join("")+'</ol><p class="source">Hours from OpenStreetMap'+(zone?" · "+escape(zone.replace(/_/g," ")):"")+'. Check before you go.</p></details>':
-                '<p>Hours: not in the map data. Check before you go.</p>')+
+                '<p>'+escape(window.placeHours?placeHours.missing():"Hours: not in the map data. Check before you go.")+'</p>')+
             (m.p?'<p>'+escape(m.p)+'</p>':"")+
             (/^https?:\/\//i.test(m.u||"")?'<p>'+escape(m.u.replace(/^https?:\/\/(www\.)?/i,"").replace(/\/$/,""))+'</p>':"")+
             ((m.s||[]).length?'<div class="place-links">'+m.s.map(url=>'<a href="'+attr(url)+'" rel="noopener noreferrer">'+icon("public")+escape(socialName(url))+'</a>').join("")+'</div>':"")+
@@ -1673,7 +1673,48 @@
     const hour12=()=>window.mapClockHour12?.()??true;
     const attr=s=>escape(s).replaceAll('"',"&quot;");
     function sortPlaces(list){
+        hoursLater(list);
         return window.placeSearch?placeSearch.sort(list,placeSort,{hour12:hour12()}):list;
+    }
+    // OpenStreetMap hours for the places listed (hours.js): from the device, and from the signed-in server for missing
+    // tiles when Stream map is on. A join redraws the list. Each place is tried once per hours update.
+    let hoursTried=new WeakSet();
+    function hoursLater(list){
+        if(!window.placeHours)return;
+        const need=list.filter(p=>p && p.kind!=="Address" && !p.meta?.h && !hoursTried.has(p.meta||p));
+        if(!need.length)return;
+        for(const p of need)hoursTried.add(p.meta||p);
+        const map={degrees,project};
+        placeHours.join(need,{...map,online:streaming && navigator.onLine}).then(n=>{if(n)resort?.();}).catch(()=>{});
+    }
+    // The hours of every installed section and saved map, kept with it: after a download, at start and when the
+    // phone is online again. Tiles the server is still reading are asked again later, with a growing wait.
+    let hoursTimer=0,hoursWait=0,hoursRunning=false,hoursAgain=false;
+    async function hoursSections(){
+        const list=bundled.filter(a=>a.bounds).map(a=>({id:"bundled:"+(a.id||"starter"),bounds:a.bounds}));
+        try{for(const s of await streetStream.sections())if(streetStream.complete(s))
+            list.push({id:s.id,bounds:s.bounds,only:()=>streetStream.placeAreas(s.bounds)});}catch(_){}
+        try{for(const id of await regionFiles.list())list.push({id,bounds:JSON.parse(id)});}catch(_){}
+        return list;
+    }
+    async function hoursSweep(){
+        if(!window.placeHours || !navigator.onLine)return;
+        if(hoursRunning){hoursAgain=true;return;}
+        hoursRunning=true;hoursAgain=false;clearTimeout(hoursTimer);
+        try{
+            const out=await placeHours.sweep(await hoursSections());
+            if(out.ready){hoursTried=new WeakSet();if(api?.points)hoursForMap();}
+            if(out.pending && out.state==="ok"){hoursWait=Math.min(900000,hoursWait?hoursWait*2:window.mapHoursRetry||45000);hoursTimer=setTimeout(hoursSweep,hoursWait);}
+            else hoursWait=0;
+            console.info("MRMAP "+JSON.stringify({type:"hours-sweep",...out}));
+        }catch(error){console.warn("Opening hours not updated: "+String(error?.message||error).slice(0,120));}
+        finally{hoursRunning=false;if(hoursAgain)hoursSweep();}
+    }
+    // The open map's own places get their hours from the device, for the card of a place tapped on the map.
+    function hoursForMap(){
+        if(!window.placeHours || !api?.points)return;
+        const ticket=opening,map={degrees,project};
+        placeHours.join(api.points,map).then(n=>{if(n && ticket===opening)render();}).catch(()=>{});
     }
     function sortChips(){
         return '<div class="sorts" role="group" aria-label="Sort results">'+[["relevance","Relevance"],["open","Open now"],["distance","Distance"]]
@@ -1717,7 +1758,8 @@
             if(!p?.name || p.kind==="Address" || !Array.isArray(p.point) || !worth(p))return;
             const key=fold(p.name)+"|"+Math.round(p.point[0]/40)+"|"+Math.round(p.point[1]/40);
             const old=pool.get(key);
-            if(!old || Object.keys(p.meta||{}).length>Object.keys(old.meta||{}).length)pool.set(key,{...p,gap:distance(origin,p.point)});
+            // Its own details object: the hours join (hoursLater) fills it in place for the ranked copies too.
+            if(!old || Object.keys(p.meta||{}).length>Object.keys(old.meta||{}).length)pool.set(key,{...p,meta:{...(p.meta||{})},gap:distance(origin,p.point)});
         }
         function show(){
             if(!live())return;
@@ -2976,6 +3018,7 @@
                 if(row)row.textContent=update.label;
             }else if(sectionJob){
                 sectionJob=null;
+                if(update.state==="done"){hoursWait=0;hoursSweep();}
                 if(visible || $('[data-act="show-section"]'))regions();
                 toast(update.label||"Check downloads in Maps.");
             }
@@ -3087,6 +3130,7 @@
             }
             if($('[data-act="pause-section"]'))back();
             toast(control.signal.aborted?"Download paused":"Region available offline");
+            if(!control.signal.aborted){hoursWait=0;hoursSweep();}
         }catch(e){
             if($('[data-act="pause-section"]'))back();
             toast("Download paused. Check storage and connection, then resume.");
@@ -3214,6 +3258,7 @@
             if(file.size>32*1024*1024)throw Error("This section exceeds 32 MB. Choose a smaller square.");
             const id=await regionFiles.install(file);
             if(!regionIds.includes(id))regionIds.push(id);
+            hoursWait=0;hoursSweep();
             if($("#transfer") && !controller.signal.aborted){
                 const here=outside?[outside.latitude,outside.longitude]:gps?degrees(gps):null;
                 if(!await openRegion(id))return;
@@ -3338,6 +3383,8 @@
         const old=activeId;
         await openRegion("");
         await regionFiles.remove(old);
+        // Its opening hours tiles go with it, unless another map keeps them.
+        try{await streetStream.removeSection(old);}catch(_){}
     }
     async function switchRegion(id){
         try { await openRegion(id); }
@@ -3392,6 +3439,7 @@
         }catch(_){}
         locationRequest++;destination=picked=from=itinerary=gps=null;results=[];home();
         api=window.localMap.index(data);gesture=null;near=null;
+        hoursForMap();
         labelsInView=api.points.filter(p=>p.kind!=="Address" && p.name.length<=34);
         waterPoints=api.points.filter(p=>waterPoint(p.kind));
         window.terrain?.set(data);contourIndex=regionIndex=null;if(stream)window.terrain?.useSource?.(key=>streetStream.item(key));if(hike)hike.result=null;
@@ -3440,6 +3488,9 @@
         people?.boot();
         sos?.boot();
         connectTransfers();
+        // Opening hours for the installed maps, now and when the phone is online again.
+        hoursSweep();
+        window.addEventListener("online",()=>{hoursWait=0;hoursSweep();});
         // With the Android guidance service, guidance and recording go on with the map hidden or the screen locked.
         document.addEventListener("visibilitychange",()=>{
             trackRecorder.visible(!document.hidden);

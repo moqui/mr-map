@@ -239,5 +239,17 @@
         ]]></script></actions>
         <default-response type="none"/>
     </transition>
+    <!-- Place search (android/offline/hours.js, MapHoursServices.xml): OpenStreetMap opening hours by z12 tile for a
+        map section or the places on screen. Answers {zoom, tiles, pending, failed, attribution} or {error: {code, message}}. -->
+    <transition name="placeHours" method="get" read-only="true">
+        <actions><script><![CDATA[
+            const out = ec.service.sync().name('mr.map.MapHoursServices.get#PlaceHours').parameters({tiles: ec.web.parameters.tiles}).call() || {}
+            const failed = ec.message.hasError()
+            if (failed) { ec.logger.warn('Map place hours failed: ' + ec.message.getErrorsString()); ec.message.clearErrors() }
+            ec.web.response.setStatus(failed ? 500 : out.status || 500)
+            ec.web.sendJsonResponse(failed ? {error: {code: 'failed', message: ec.l10n.localize('Could not load opening hours. Try again.')}} : out.error ? {error: out.error} : out.body)
+        ]]></script></actions>
+        <default-response type="none"/>
+    </transition>
     <widgets><subscreens-panel id="map-panel" type="popup"/></widgets>
 </screen>

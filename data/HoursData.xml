@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Opening hours for place search (MapHours.js): the job that reads queued hours tiles from the hours source. -->
+<entity-facade-xml type="seed">
+    <moqui.service.job.ServiceJob jobName="fill_MapHoursTiles" description="Read queued opening hours tiles from OpenStreetMap"
+            serviceName="mr.map.MapHoursServices.fill#HoursTiles" cronExpression="0 * * * * ?" paused="N" transactionTimeout="900"/>
+</entity-facade-xml>

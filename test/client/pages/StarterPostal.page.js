@@ -15,7 +15,8 @@ test("A GPS fix at Orem Public Library opens the Orem map, with its full address
     find("58 N. State St., Orem, UT 84057");
     assert.ok(get('[data-act="pick0"]').textContent.includes("North State Street 58"));
     get('[data-act="pick0"]').click();
-    assert.ok(get(".content").textContent.includes("OREM UT 84057"));
+    // The source city is in capitals; the card shows it in title case.
+    assert.ok(get(".content").textContent.includes("Orem UT 84057"));
     assert.ok(window.requests.every(path=>path.startsWith("/shell/start/")));
 });
 test("Street direction, house number, postal city, state, ZIP and unit must agree",async()=>{

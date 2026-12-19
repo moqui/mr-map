@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic users and one hours tile for MapHours.spec.js. The tile 12/1820/2406 is open sea near 30°S 20°W:
+    the places in it are made up. -->
+<entity-facade-xml type="test">
+    <moqui.security.UserAccount userId="MAP_HOURS_ONE" username="map.hours.one" userFullName="Test Hours One" emailAddress="hours.one@example.invalid"/>
+    <moqui.security.UserAccount userId="MAP_HOURS_NONE" username="map.hours.none" userFullName="Test Hours No Maps" emailAddress="hours.none@example.invalid"/>
+    <moqui.security.UserGroupMember userGroupId="MAPS_USERS" userId="MAP_HOURS_ONE" fromDate="2020-01-01 00:00:00"/>
+    <mr.map.MapHoursTile tileKey="12/1820/2406" statusId="Ready" rowCount="2" fetchedDate="2026-12-01 00:00:00"
+            rowsJson="[[&quot;Sea Cafe&quot;,-20.0,-30.02,&quot;Mo-Fr 07:00-18:00&quot;,&quot;&quot;],[&quot;Example Coffee&quot;,-19.99,-30.03,&quot;24/7&quot;,&quot;Example Coffee&quot;]]"/>
+</entity-facade-xml>

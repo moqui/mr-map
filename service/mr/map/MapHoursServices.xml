@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Opening hours for place search: OpenStreetMap opening_hours by z12 map tile, read by the server only (MapHours.js,
+    plans/search.md "Opening hours"). get#PlaceHours answers {status, body} or {status, error: {code, message}}; the
+    Map screen's placeHours transition sends it as JSON. -->
+<services xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://moqui.org/xsd/mr-service-definition.xsd">
+    <service verb="get" noun="PlaceHours" allow-remote="false">
+        <description>The opening hours rows [name, lon, lat, opening_hours, brand] of at most 100 z12 tiles ("x/y,x/y"),
+            for the signed-in user. Tiles the server does not have yet are queued and named in pending.</description>
+        <in-parameters><parameter name="tiles"/></in-parameters>
+        <out-parameters><parameter name="status" type="Integer"/><parameter name="body" type="Map"/><parameter name="error" type="Map"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapHours.js').execute('placeHours', context))</script></actions>
+    </service>
+    <service verb="fill" noun="HoursTile" authenticate="anonymous-all">
+        <description>Read one tile ("12/x/y") from the hours source and keep its rows.</description>
+        <in-parameters><parameter name="tileKey" required="true"/></in-parameters>
+        <out-parameters><parameter name="status"/><parameter name="rows" type="Integer"/><parameter name="code" type="Integer"/><parameter name="message"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapHours.js').execute('fillTile', context))</script></actions>
+    </service>
+    <service verb="fill" noun="HoursTiles" authenticate="anonymous-all">
+        <description>The fill job: queued tiles oldest first, then tiles over 30 days old, at most limit
+            (mr_map_hours_fill_limit, 8 by default) a run, one at a time.</description>
+        <in-parameters><parameter name="limit" type="Integer"/></in-parameters>
+        <out-parameters><parameter name="filled" type="Integer"/><parameter name="failed" type="Integer"/><parameter name="note"/></out-parameters>
+        <actions><script>ec.context.putAll(ec.resource.script('component://mr-map/service/mr/map/MapHours.js').execute('fillTiles', context))</script></actions>
+    </service>
+</services>

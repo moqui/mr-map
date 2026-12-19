@@ -8,6 +8,11 @@ https://opendatacommons.org/licenses/odbl/1-0/
 The compiled database is in shell/start/florence.json in the application resources. The release directory also supplies the machine-readable file.
 Roads were split at connectors. Geometry was projected and simplified. Walking access was conservatively filtered. Data can be incomplete.
 
+Opening hours
+© OpenStreetMap contributors. ODbL 1.0. The opening_hours of OpenStreetMap features, read by your MR Moqui server
+from an Overpass API and kept by map tile, then joined on the phone to Overture places by distance and name.
+https://www.openstreetmap.org/copyright
+
 Addresses
 Archivio Nazionale dei Numeri Civici delle Strade Urbane (ANNCSU), Italy, via OpenAddresses and Overture.
 https://www.anncsu.gov.it/

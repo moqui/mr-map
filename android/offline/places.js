@@ -67,6 +67,23 @@ window.placeSearch=(()=>{
         while(core.length>1 && hint(core.at(-1)))found.unshift(core.pop());
         return {q,words,core:core.join(" "),hints:found,category:null};
     }
+    // Address text in capitals from the source ("PENNSYLVANIA Avenue Northwest", "1600 MAIN ST") in title case.
+    // Directions and route codes (NW, US, SR), Roman numerals (II, XIV) and ordinals ("1ST" = "1st") stay readable;
+    // "ST" and "RD" become "St" and "Rd". Only for addresses: a business name in capitals (a brand) is its own spelling.
+    const roman=/^(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})$/,codes=new Set("N S E W NE NW SE SW US UK SR CR FM RR DC".split(" "));
+    function tidy(text){
+        const s=String(text||"");
+        if(!/\p{Lu}{2}/u.test(s))return s;
+        return s.replace(/[\p{L}\p{N}]+(?:['\u2019][\p{L}]+)?/gu,w=>{
+            if(w!==w.toUpperCase() || w===w.toLowerCase())return w;
+            if(/^\d+(?:ST|ND|RD|TH)$/.test(w))return w.toLowerCase();
+            const letters=w.replace(/[^\p{L}]/gu,"");
+            if(letters.length<2 || codes.has(w) || roman.test(w))return w;
+            // "O'BRIEN" = "O'Brien", "MARY'S" = "Mary's".
+            return w.split(/(['’])/).map((part,i)=>i%2 || (i && part.length<2)?part.toLowerCase():
+                part.charAt(0)+part.slice(1).toLowerCase()).join("");
+        });
+    }
     // Business details from an Overture place: a tile feature (JSON strings) or a GeoParquet row (objects).
     const parsed=v=>{if(typeof v!=="string")return v;try{return JSON.parse(v);}catch(_){return null;}};
     const clip=(v,n=200)=>typeof v==="string" && v.trim()?v.trim().slice(0,n):"";
@@ -78,8 +95,8 @@ window.placeSearch=(()=>{
         const tree=[...(taxonomy?.hierarchy||[]),taxonomy?.primary,p.basic_category,...(parsed(p.categories)?.alternate||[])];
         const words=[...new Set(tree.filter(x=>typeof x==="string").map(x=>x.replaceAll("_"," ")))].join(" ");
         if(words)out.c=words.slice(0,200);
-        if(clip(address.freeform))out.a=clip(address.freeform,120);
-        if(clip(address.locality))out.l=clip(address.locality,60);
+        if(clip(address.freeform))out.a=tidy(clip(address.freeform,120));
+        if(clip(address.locality))out.l=tidy(clip(address.locality,60));
         if(clip(address.region))out.r=clip(address.region,10);
         if(clip(address.country))out.n=clip(address.country,4);
         if(clip(address.postcode))out.o=clip(address.postcode,12);
@@ -306,7 +323,8 @@ window.placeSearch=(()=>{
                 if(!(sameName(name,h.name) || (brand && (brand===h.brand || sameName(brand,h.name)))))continue;
                 best=h;gap=d;
             }
-            if(best && parseHours(best.text)){p.meta={...(p.meta||{}),h:best.text};joined++;}
+            // In place: a result row and its ranked copies share the details object.
+            if(best && parseHours(best.text)){if(p.meta)p.meta.h=best.text;else p.meta={h:best.text};joined++;}
         }
         return joined;
     }
@@ -401,6 +419,6 @@ window.placeSearch=(()=>{
         if(mode==="distance")return withStatus.sort((a,b)=>a.gap-b.gap);
         return withStatus;
     }
-    return {fold,understand,details,rowDetails,validDetails,isDetails,parseHours,status,week,clock,zoneOf,joinHours,
+    return {fold,tidy,understand,details,rowDetails,validDetails,isDetails,parseHours,status,week,clock,zoneOf,joinHours,
         textScore,probe,rank,enough,radii,sort,categories};
 })();

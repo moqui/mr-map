@@ -172,7 +172,8 @@ window.streetStream=(()=>{
             if(address && p.street && p.number){
                 let levels=[];
                 try{levels=JSON.parse(p.address_levels||"[]")||[];}catch(_){}
-                const fields=[p.street,p.number,p.unit,p.postal_city||(levels.length>1?levels.at(-1)?.value:""),
+                const tidy=window.placeSearch?.tidy||(v=>v);
+                const fields=[tidy(p.street),p.number,p.unit,tidy(p.postal_city||(levels.length>1?levels.at(-1)?.value:"")),
                     levels[0]?.value,p.postcode,p.country].map(v=>String(v||""));
                 places.push([fields.slice(0,3).filter(Boolean).join(" "),"Address",x,y,fields]);
             }else if(!address && p["@name"]){
@@ -180,7 +181,8 @@ window.streetStream=(()=>{
                 try{address=JSON.parse(p.addresses||"[]")?.[0];}catch(_){}
                 // Brand, category words, phone, website and socials go last, for the place card and the ranking.
                 places.push([p["@name"],(p.basic_category||"Place").replaceAll("_"," "),x,y,null,
-                    address?.locality||"",(address?.region||"").split("-").at(-1),address?.freeform||"",
+                    window.placeSearch?.tidy(address?.locality||"")??address?.locality??"",(address?.region||"").split("-").at(-1),
+                    window.placeSearch?.tidy(address?.freeform||"")??address?.freeform??"",
                     ...(window.placeSearch?[window.placeSearch.details(p)]:[])]);
                 for(const fields of areaDownload.venueAddresses(p.addresses))
                     places.push([p["@name"]+" · "+fields[1]+" "+fields[0],"Address",x,y,fields]);
@@ -659,6 +661,29 @@ window.streetStream=(()=>{
         }
         return {draw,stop,ready,status,clear,search,water};
     }
+    // Opening hours tiles (hours.js): kept with a section like a map tile (owners), or in the browsing cache.
+    async function keep(key,bytes,owner){
+        const kept=await permanent(key);
+        const owners=[...new Set([...(kept?.owners||[]),owner])];
+        await offline("tiles","readwrite",s=>s.put({bytes,compressed:false,owners},key));
+    }
+    const put=(key,value)=>offline("tiles","readwrite",s=>s.put(value,key));
+    // The z12 tiles "x/y" of `bounds` whose z14 place tiles on the device hold places: a large region asks for the
+    // hours of its towns only.
+    async function placeAreas([west,south,east,north]){
+        const n=16384,left=Math.max(0,Math.floor((west+180)*n/360)),right=Math.min(n-1,Math.floor((east+180)*n/360));
+        const top=Math.max(0,Math.floor(tileY(north,n))),bottom=Math.min(n-1,Math.floor(tileY(south,n)));
+        const keys=[],out=new Set();
+        for(let x=left;x<=right;x++)for(let y=top;y<=bottom;y++)keys.push([areaDownload.release,"places",14,x,y].join("/"));
+        for(let i=0;i<keys.length;i+=256){
+            for(const [key,item] of await readTiles(keys.slice(i,i+256))){
+                if(!item?.bytes?.byteLength)continue;
+                const [, , ,x,y]=key.split("/");
+                out.add((+x>>2)+"/"+(+y>>2));
+            }
+        }
+        return [...out];
+    }
     return {create,visible,archive,parse,searchTiles,nearTiles,searchPoints,sections,install,removeSection,ranges,
-        elevationPlan,complete,describe,item:permanent,corridor,corridorTiles,segmentPieces};
+        elevationPlan,complete,describe,item:permanent,corridor,corridorTiles,segmentPieces,stored,save,keep,put,placeAreas};
 })();
