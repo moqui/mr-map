@@ -51,6 +51,8 @@ test("Directions to a place 2.5 km away open the Drive sheet with up to three ro
     get('[data-act="pick0"]').click();
     get('[data-act="directions"]').click();
     await waitFor(()=>get('[data-act="guide"]'));
+    // The road information answer can come after the first plan; the sheet is drawn again when it comes.
+    await waitFor(()=>!get(".content").textContent.includes("Checking traffic"));
     assert.ok(get('[data-act="mode-drive"]').getAttribute("aria-selected")==="true","drive is the default");
     assert.ok(/^\d+ min \(/.test(get("h2").textContent),get("h2").textContent);
     assert.ok(/^Drive · Arrive .* · via /.test(get(".content small").textContent),get(".content small").textContent);
