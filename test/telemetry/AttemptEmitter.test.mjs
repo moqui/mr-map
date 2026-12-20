@@ -275,3 +275,36 @@ test("production source hooks are present in main.js, download.js, and stage", (
     assert.ok(mainSrc.includes('"directions_failed"'));
     assert.ok(mainSrc.includes('"download_failed"'));
 });
+
+test("the browser host receives one route outcome and drops unfinished work on opt-out", () => {
+    const calls = [];
+    const rum = {
+        level: "interaction",
+        beginTask(task, reasons) {
+            assert.ok(reasons.includes("no_route"));
+            calls.push(task);
+            return {
+                ready() { calls.push("ready"); },
+                wait() { calls.push("wait"); },
+                input() { calls.push("input"); },
+                finish(outcome, reason) { calls.push(outcome, reason); },
+                discard() { calls.push("discard"); },
+            };
+        },
+        event(name, fields) { calls.push(name, fields["moqui.search.results"]); },
+    };
+    const { tel } = loadTelemetry({ moqui: { rum } });
+    const task = tel.TASKS.PLAN_ROUTE;
+    tel.start(task);
+    tel.input(task);
+    tel.search("place", 0, false);
+    tel.waitStart(task);
+    tel.waitEnd(task);
+    tel.end(task, "failed", "no_route");
+    tel.start(task);
+    tel.setLevel("off");
+    tel.end(task, "ok");
+    assert.deepEqual(calls, [task, "ready", "input", "moqui.search", "0", "wait", "ready",
+        "failed", "no_route", task, "ready", "discard"]);
+    assert.equal(tel.snapshot().length, 0);
+});

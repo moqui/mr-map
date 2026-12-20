@@ -16,6 +16,9 @@
         DOWNLOAD_REGION: "mr-map:DownloadRegion/addon",
     });
 
+    const REASONS = ["no_route", "directions_failed", "streets_missing", "gps_wait", "location_denied",
+        "download_failed", "incomplete", "too_large", "timeout", "unknown"];
+
     function parseLevel(text) {
         const key = String(text || "off").trim().toLowerCase();
         return Object.prototype.hasOwnProperty.call(LEVELS, key) ? key : "off";
@@ -68,7 +71,7 @@
     function createEmitter(options) {
         const opts = options || {};
         let clock = typeof opts.now === "function" ? opts.now : () => Date.now();
-        let level = parseLevel(opts.level || (root.moquiRum && root.moquiRum.level) || "off");
+        let level = parseLevel(opts.level || root.moqui?.rum?.level || root.moquiRum?.level || "off");
         const active = new Map();
         const queue = [];
 
@@ -88,9 +91,8 @@
 
         function forwardEvent(name, attrs) {
             try {
-                if (root.moquiRum && typeof root.moquiRum.event === "function") {
-                    root.moquiRum.event(name, attrs);
-                }
+                const host = root.moqui?.rum || root.moquiRum;
+                host?.event?.(name, attrs);
             } catch (_) { /* never interfere with app flow */ }
         }
 
@@ -102,7 +104,17 @@
             } catch (_) { /* never interfere with app flow */ }
         }
 
+        function startHost(code) {
+            if (!Object.values(TASKS).includes(code)) return;
+            try {
+                const handle = root.moqui?.rum?.beginTask?.(code, REASONS);
+                handle?.ready();
+                return handle;
+            } catch (_) { return undefined; }
+        }
+
         function clear() {
+            for (const cur of active.values()) cur.host?.discard();
             active.clear();
             queue.length = 0;
         }
@@ -117,7 +129,7 @@
             getLevel() { return level; },
             setLevel(next) {
                 level = parseLevel(next);
-                if (level === "off") clear();
+                if (levelRank() < LEVELS.error) clear();
                 return level;
             },
             setClock(fn) { clock = typeof fn === "function" ? fn : () => Date.now(); },
@@ -139,7 +151,7 @@
                 if (!code) return;
                 if (active.has(code)) api.end(code, "cancelled");
                 active.set(code, {
-                    task: code, startMs: clock(), steps: 0, backtracks: 0,
+                    task: code, host: startHost(code), startMs: clock(), steps: 0, backtracks: 0,
                     inputs: 0, keys: 0, pointer: 0, waitMs: 0, waitFrom: -1
                 });
             },
@@ -148,39 +160,40 @@
                 const code = safeCode(task);
                 if (!code || active.has(code)) return;
                 active.set(code, {
-                    task: code, startMs: clock(), steps: 0, backtracks: 0,
+                    task: code, host: startHost(code), startMs: clock(), steps: 0, backtracks: 0,
                     inputs: 0, keys: 0, pointer: 0, waitMs: 0, waitFrom: -1
                 });
             },
             step(task) {
                 const cur = active.get(task);
-                if (cur) cur.steps++;
+                if (cur && ++cur.steps > 1) cur.host?.step();
             },
             backtrack(task) {
                 const cur = active.get(task);
-                if (cur) cur.backtracks++;
+                if (cur) { cur.backtracks++; cur.host?.back(); }
             },
             input(task) {
                 const cur = active.get(task);
-                if (cur) cur.inputs++;
+                if (cur) { cur.inputs++; cur.host?.input(); }
             },
             key(task) {
                 const cur = active.get(task);
-                if (cur) { cur.keys++; cur.inputs++; }
+                if (cur) { cur.keys++; cur.inputs++; cur.host?.key(); }
             },
             pointer(task) {
                 const cur = active.get(task);
-                if (cur) { cur.pointer++; cur.inputs++; }
+                if (cur) { cur.pointer++; cur.inputs++; cur.host?.pointer(); }
             },
             waitStart(task) {
                 const cur = active.get(task);
-                if (cur && cur.waitFrom < 0) cur.waitFrom = clock();
+                if (cur && cur.waitFrom < 0) { cur.waitFrom = clock(); cur.host?.wait(); }
             },
             waitEnd(task) {
                 const cur = active.get(task);
                 if (cur && cur.waitFrom >= 0) {
                     cur.waitMs += Math.max(0, clock() - cur.waitFrom);
                     cur.waitFrom = -1;
+                    cur.host?.ready();
                 }
             },
             end(task, outcome, reason) {
@@ -188,11 +201,12 @@
                 if (!cur) return;
                 active.delete(task);
                 const resolved = OUTCOMES.has(outcome) ? outcome : "unknown";
-                if (!allowsAttempt(resolved)) return;
+                if (!allowsAttempt(resolved)) { cur.host?.discard(); return; }
                 const endMs = clock();
                 if (cur.waitFrom >= 0) {
                     cur.waitMs += Math.max(0, endMs - cur.waitFrom);
                     cur.waitFrom = -1;
+                    cur.host?.ready();
                 }
                 const elapsed = Math.max(0, endMs - cur.startMs);
                 const attrs = {
@@ -211,7 +225,8 @@
                 else if (resolved === "failed") attrs["moqui.attempt.reason"] = "unknown";
                 const record = { kind: "span", name: "moqui.attempt", startMs: cur.startMs, endMs, attributes: attrs };
                 enqueue(record);
-                forwardSpan(record);
+                if (cur.host) cur.host.finish(resolved, attrs["moqui.attempt.reason"]);
+                else if (!root.moqui?.rum) forwardSpan(record);
             },
             search(scope, resultCount, partial) {
                 if (levelRank() < LEVELS.interaction) return;
