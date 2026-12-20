@@ -225,8 +225,13 @@ window.areaDownload=(()=>{
             check();
             if(result.status!==(a===undefined?200:206))throw Error("Map source returned "+result.status+". Try again.");
             const data=bytes(result);
-            if(a!==undefined && data.length!==b-a)throw Error("Incomplete map data. Retry the download.");
+            if(a!==undefined && data.length!==b-a){
+                const err=Error("Incomplete map data. Retry the download.");
+                err.telemetryReason="incomplete";
+                throw err;
+            }
             count+=data.length;progress(status,count);
+            window.mapTelemetry?.step("mr-map:DownloadRegion/addon");
             return data;
         }
         async function json(url){return JSON.parse(new TextDecoder().decode(await request(url)));}
