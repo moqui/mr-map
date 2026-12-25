@@ -31,12 +31,25 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         panel(title,subtitle,actions,'<div class="people-sheet">'+body+'</div>');
         render();
     };
+    function triggerSignIn(reason="account_required"){
+        try{sessionStorage.setItem("map.return.people","yes");}catch(_){}
+        if(typeof host?.requireSignIn==="function"){
+            Promise.resolve(host.requireSignIn({reason,returnPath:"#people"})).catch(()=>{});
+            return true;
+        }
+        if(typeof window.moquiLoadAccount==="function"){
+            Promise.resolve(window.moquiLoadAccount()).catch(()=>{});
+            return true;
+        }
+        return false;
+    }
     // Device-key authentication and same-origin POST forwarding are provided by the shell.
     async function api(name,params,write=false){
         const data=new URLSearchParams(params||{});
         const opt={cache:"no-store",headers:{Accept:"application/json","X-Requested-With":"XMLHttpRequest"}};
         if(write){opt.method="POST";opt.body=data;}
         const res=await request("/apps/maps/Browse/"+name+(!write && data.size?"?"+data:""),opt);
+        if(res.status===401){triggerSignIn("session_expired");throw Error("Session expired");}
         if(!res.ok || res.headers.get("X-Moqui-Offline"))throw Error("Sharing server unavailable");
         const answer=await res.json();
         if(!answer || answer.errors || (write && !answer.applied)){
@@ -63,7 +76,10 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
         try{answer=await res.json();}catch(_){}
         if(res.ok && Array.isArray(answer?.people))return answer;
         const said=typeof answer?.error?.message==="string"?answer.error.message:"";
-        if(res.status===401)return {error:said||"Your sign-in ended. Sign in again to find people.",signIn:true};
+        if(res.status===401){
+            triggerSignIn("session_expired");
+            return {error:said||"Your sign-in ended. Sign in again to find people.",signIn:true};
+        }
         if(res.status===403)return {error:said||"Your account cannot search for people. Ask your administrator for Maps access."};
         return {error:said||"Could not find people. Try again."};
     }
@@ -157,43 +173,15 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
                 '<small>'+escape(current?.serverName||current?.server||"")+'</small>'+action("logout","logout","Sign out")+
                 '<p role="status">'+escape(message)+'</p>');
         }
-        const form='<form id="people-login">'+
-            '<label>Server<input required name="server" autocomplete="url" autocapitalize="none" inputmode="url"></label>'+
-            '<label>Username<input required name="username" autocomplete="username" autocapitalize="none"></label>'+
-            '<label>Password<input required type="password" name="password" autocomplete="current-password"></label>'+
-            '<label hidden>Verification code<input name="code" autocomplete="one-time-code"></label>'+
-            '<label>Device<select name="deviceMode"><option value="personal">My device</option><option value="shared">Shared device</option></select></label>'+
+        const reason=message?"session_expired":"account_required";
+        const handedOff=triggerSignIn(reason);
+        const note=message||(handedOff
+            ?"Opening sign-in…"
+            :"Sign-in is only available inside the app shell. Offline maps and saved pins remain available here.");
+        show("People","Sign in to share live locations. Your location stays private until you confirm.","",
             '<small>Offline maps and saved pins stay on this device after sign-out.</small>'+
-            '<p role="status">'+escape(message)+'</p><button class="primary" type="submit">Sign in</button></form>';
-        show("People","Sign in to share live locations. Your location stays private until you confirm.","",form);
-        const login=$("#people-login");
-        login.elements.server.value=current?.server||state.server||"";
-        login.elements.username.value=current?.username||"";
-        login.elements.deviceMode.value=current?.deviceMode||"personal";
-        login.onsubmit=async e=>{
-            e.preventDefault();
-            const submit=login.querySelector("button"),status=login.querySelector("p");
-            if(submit.disabled)return;
-            submit.disabled=true;status.textContent="Signing in…";
-            const input=Object.fromEntries(new FormData(login));
-            input.server=input.server.trim();input.username=input.username.trim();
-            if(state.deviceMode!=="choose")delete input.deviceMode;
-            try{
-                sessionStorage.setItem("map.return.people","yes");
-                const answer=await host.signIn(input);
-                if(answer?.status==="code"){
-                    sessionStorage.removeItem("map.return.people");
-                    const code=login.elements.code;
-                    code.parentElement.hidden=false;code.required=true;code.value="";code.focus();
-                    status.textContent=answer.text||"Enter your verification code.";
-                }else if(answer?.status==="signed-in"){
-                    login.reset();if(login.isConnected)open();
-                }else throw Error();
-            }catch(_){
-                sessionStorage.removeItem("map.return.people");
-                login.elements.password.value="";status.textContent="Could not sign in. Check the server and your credentials.";
-            }finally{submit.disabled=false;}
-        };
+            '<p role="status">'+escape(note)+'</p>'+
+            (handedOff?action("signin","login","Sign in","primary"):""));
     }
     async function open(){
         field.classList.add("people-open");
@@ -453,6 +441,7 @@ window.mapPeople = ({field,panel,escape,button,render,focus,directions,host=wind
     async function handle(key){
         if(key==="home")return open();
         if(key==="account")return account();
+        if(key==="signin")return triggerSignIn("account_required");
         if(key==="logout"){
             try{await host.signOut(false);mine=[];theirs=[];active=[];refreshId++;state={};render();}
             catch(_){account("Could not sign out. Try again.");}
