@@ -284,10 +284,11 @@ window.mapTiles = (() => {
     function create(ports) {
         const missing = new Set(), waiting = [];
         let active = 0;
-        const turn = () => active < 6 ? (active++, Promise.resolve()) : new Promise(r => waiting.push(r));
+        // The newest wish first: that is the map on the screen. A read for later (`quiet`) waits behind all of them.
+        const turn = quiet => active < (quiet ? 3 : 6) ? (active++, Promise.resolve()) : new Promise(r => quiet ? waiting.unshift(r) : waiting.push(r));
         const done = () => { const next = waiting.pop(); if (next) next(); else active--; };
-        async function network(key, z, x, y, signal) {
-            await turn();
+        async function network(key, z, x, y, signal, quiet) {
+            await turn(quiet);
             try {
                 if (signal?.aborted) return null;
                 const path = await current(ports.read);
@@ -298,14 +299,14 @@ window.mapTiles = (() => {
                 return bytes;
             } finally { done(); }
         }
-        async function load(z, x, y, signal) {
+        async function load(z, x, y, signal, quiet = false) {
             const key = "omt/" + z + "/" + x + "/" + y, id = z + "/" + x + "/" + y;
             let bytes = null;
             try { const kept = await streetStream.stored(key); if (kept?.bytes) bytes = new Uint8Array(kept.bytes); } catch (_) {}
             if (!bytes && ports.online() && ports.read) {
                 let timer;
                 const limit = new Promise(r => { timer = setTimeout(() => r(null), window.mapTileLimit || 9000); });
-                try { bytes = await Promise.race([network(key, z, x, y, signal), limit]); } catch (_) {} finally { clearTimeout(timer); }
+                try { bytes = await Promise.race([network(key, z, x, y, signal, quiet), limit]); } catch (_) {} finally { clearTimeout(timer); }
             }
             if (!bytes) {
                 try {
@@ -328,7 +329,7 @@ window.mapTiles = (() => {
             list.sort((a, b) => Math.hypot(a[0] + .5 - cx, a[1] + .5 - cy) - Math.hypot(b[0] + .5 - cx, b[1] + .5 - cy));
             await Promise.all(Array.from({length: Math.min(6, list.length)}, async () => {
                 while (list.length && live()) {
-                    const [x, y] = list.shift(), bytes = await load(14, x, y);
+                    const [x, y] = list.shift(), bytes = await load(14, x, y, undefined, true);
                     if (!bytes.byteLength || !live()) continue;
                     const layers = vectorMaps.decode(bytes), rows = [];
                     for (const id of ["poi", "park", "mountain_peak", "water_name", "aerodrome_label"]) {
@@ -346,7 +347,15 @@ window.mapTiles = (() => {
             }));
             return true;
         }
-        return {load, missing, names};
+        // The town around a point, for the next zoom out: kept on the phone, so each tile is read from the network once.
+        async function warm(la, lo) {
+            for (const [z, near] of [[13, 1], [12, 1], [11, 0], [10, 0]]) {
+                const n = 2 ** z, cx = Math.floor(tileX(lo, n)), cy = Math.floor(tileY(la, n)), list = [];
+                for (let x = cx - near; x <= cx + near; x++) for (let y = cy - near; y <= cy + near; y++) if (y >= 0 && y < n) list.push([(x + n) % n, y]);
+                await Promise.all(list.map(([x, y]) => load(z, x, y, undefined, true)));
+            }
+        }
+        return {load, missing, names, warm};
     }
     return {create, encode, overture, local, clipLine, clipRing, classOf, LAND};
 })();

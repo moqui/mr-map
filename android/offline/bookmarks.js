@@ -43,13 +43,16 @@ window.bookmarkLists = (() => {
         return s;
     }
     function shown(s, listId, value) { const l = list(s, listId); if (l) l.shown = !!value; return l; }
-    // The bookmark at a position (within about 1 m), in any list.
-    const at = (s, lat, lon) => s.marks.find(m => Math.abs(m.lat - lat) < 1e-5 && Math.abs(m.lon - lon) < 1e-5) || null;
+    // The bookmark at a position (within about 1 m), in any list. With a name: also the same place from another map
+    // source, which puts it up to 200 m away (a park, a zoo).
+    const at = (s, lat, lon, name) => s.marks.find(m => Math.abs(m.lat - lat) < 1e-5 && Math.abs(m.lon - lon) < 1e-5) ||
+        (name && !/^(Dropped pin|Pin)$/.test(name) && s.marks.find(m => m.name.toLowerCase() === clean(name).toLowerCase() &&
+            Math.hypot((m.lat - lat) * 111320, (m.lon - lon) * 111320 * Math.cos(lat * Math.PI / 180)) < 200)) || null;
     function add(s, listId, {name, kind, lat, lon, address}) {
         if (!list(s, listId)) throw Error("This list is gone.");
         if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) throw Error("The position is not valid.");
         if (s.marks.length >= MAX_MARKS) throw Error("At most " + MAX_MARKS + " bookmarks.");
-        const old = at(s, lat, lon);
+        const old = at(s, lat, lon, name);
         if (old) { old.list = listId; return old; }
         const m = {id: id(), list: listId, name: clean(name) || "Pin", kind: clean(kind, 40) || "Saved", lat: +lat.toFixed(7), lon: +lon.toFixed(7),
             at: Date.now(), ...(address ? {address: clean(address, 160)} : {})};

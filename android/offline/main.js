@@ -76,7 +76,7 @@
     try{
         gl=window.mapGl?.create({read:readTile,online:()=>streaming && navigator.onLine!==false,pack:()=>data && !data.virtual?data:null,degrees:()=>degrees,
             picture:(kind,z,x,y,signal)=>mapPicture(kind,z,x,y,signal)},
-            {look:{dark:isDark(),feet:miles(),type:lookSaved.type||"default",details:lookSaved.details||{}},onLost(){gl=null;field.classList.remove("gl");render();},onIdle(){if(data && $(".content")){idleMoved();keepShot();}}})||null;
+            {look:{dark:isDark(),feet:miles(),type:lookSaved.type||"default",details:lookSaved.details||{}},onLost(){gl=null;field.classList.remove("gl");render();},onIdle(){if(data && $(".content")){idleMoved();keepShot();warmTiles();}}})||null;
     }catch(error){console.warn("Simple map: "+String(error?.message||error).slice(0,200));gl=null;}
     field.classList.toggle("gl",!!gl);applyTheme();
     darkMedia?.addEventListener?.("change",applyTheme);
@@ -385,10 +385,10 @@
             strokeContours(contourIndex.cells,interval);
         }
         drawTracks();
-        const alts=!tracking && itinerary?.mode==="drive" && trip?.alternatives?.length>1?trip.alternatives:[];
+        const alone=field.dataset.view==="step-view",alts=!alone && !tracking && itinerary?.mode==="drive" && trip?.alternatives?.length>1?trip.alternatives:[];
         const ride=!itinerary && trip?.mode==="transit"?trip.transit?.[trip.transitPick??0]:null;
         if(ride)for(const l of ride.legs)if(l.mode!=="WALK"){const line=decodeLine(l.line,l.precision);if(line.length)ring(project(...line[0]));}
-        if(itinerary && !tracking && trip)routeTimes(alts.length?alts:[itinerary]);
+        if(itinerary && !tracking && trip && !alone)routeTimes(alts.length?alts:[itinerary]);
         if(itinerary){
             if(!gps || distance(gps,itinerary.line[0])*zoom>26)ring(itinerary.line[0]);
             for(const st of trip?.stops||[])if(!st.passed)ring(st.point);
@@ -436,7 +436,8 @@
     }
     let routeShown="";
     function glRoute(){
-        const alts=!tracking && itinerary?.mode==="drive" && trip?.alternatives?.length>1?trip.alternatives:[];
+        // The preview of the steps shows one route, without the others.
+        const alts=field.dataset.view!=="step-view" && !tracking && itinerary?.mode==="drive" && trip?.alternatives?.length>1?trip.alternatives:[];
         const key=itinerary?[itinerary.line.length,itinerary.metres,itinerary.line[0],itinerary.line.at(-1),itinerary.mode,alts.length,trip?.choice,road.at,road.speeds.size,itinerary.incomplete,regionName].join("|"):trip?.mode==="transit"?"transit|"+(trip.transitPick??0)+"|"+(trip.transit?.[0]?.start||""):"none";
         const daily=field.dataset.view==="timeline"?timelineDay:null;
         if(key+(daily?daily.date+"|"+daily.items.length:"")===routeShown)return;
@@ -1025,6 +1026,8 @@
         else idle();
         render();
     }
+    // "+1 801-521-9877": the way numbers of that country are written. Others stay as the map data gives them.
+    const phoneText=p=>String(p).replace(/^\+?1[-. ]?\(?(\d{3})\)?[-. ]?(\d{3})[-. ]?(\d{4})$/,"+1 $1-$2-$3");
     // Call and Website open the phone's dialer and browser. The numbers and addresses come from the map data.
     function placeLinks(p){
         const m=p.meta||{},phone=String(m.p||"").replace(/[^+0-9]/g,"");
@@ -1050,7 +1053,7 @@
                 (week.length>=7?[...week.slice(dayNow,7),...week.slice(0,dayNow),...week.slice(7)]:week).map((line,i)=>'<li'+(i || week.length<7?"":' class="today"')+'>'+escape(line)+'</li>').join("")+'</ol><p class="source">Hours from OpenStreetMap'+(zone?" · "+escape(zone.replace(/_/g," ")):"")+'. Check before you go.</p></details>':
                 gl && /park|garden|monument|building|government|memorial|art|sculpture|peak|station|stop|parking|viewpoint|attraction|cemetery|school|worship|church|plaza|square|playground|field|court/i.test(p.kind||"")?"":
                 fact("schedule",gl && window.placeHours?.state!=="signed-out"?"Hours not known":escape(window.placeHours?placeHours.missing():"Hours: not in the map data. Check before you go."),"quiet"))+
-            (m.p?fact("call",'<a href="tel:'+attr(String(m.p).replace(/[^+0-9]/g,""))+'">'+escape(m.p)+'</a>'):"")+
+            (m.p?fact("call",'<a href="tel:'+attr(String(m.p).replace(/[^+0-9]/g,""))+'">'+escape(phoneText(m.p))+'</a>'):"")+
             (web?fact("language",'<a href="'+attr(web)+'" rel="noopener noreferrer">'+escape(web.replace(/^https?:\/\/(www\.)?/i,"").replace(/[?#].*$/,"").replace(/\/$/,""))+'</a>'):"")+
             ((m.s||[]).length?'<div class="place-links">'+m.s.map(url=>'<a href="'+attr(url)+'" rel="noopener noreferrer">'+icon("public")+escape(socialName(url))+'</a>').join("")+'</div>':"")+
             fact("my_location",escape(coord(p.point)),"quiet")+'</div>';
@@ -2056,6 +2059,14 @@ let top=$(".step-banner");
             if(!muted && !trackRecorder.native)walkGuide.speakText?.(c.text,c.keys||[]);
         }
     }
+    // The tiles a search or a zoom out needs next: the town around the middle of the map, read once when the map rests.
+    let warmedAt="";
+    function warmTiles(){
+        if(!gl || !streaming || navigator.onLine===false || tracking)return;
+        const [la,lo]=degrees(center),key=la.toFixed(1)+"|"+lo.toFixed(1);
+        if(key===warmedAt)return;
+        warmedAt=key;gl.tiles.warm(la,lo).catch(()=>{});
+    }
     // A destination given as coordinates or a dropped pin: the name of the place there, else its address. The
     // arrival card, the banner and an ETA share then say a name, not numbers.
     const coordName=n=>n==="Dropped pin" || /^-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?$/.test(String(n||"").trim());
@@ -2068,14 +2079,14 @@ let top=$(".step-banner");
                 const d=distance(point,[x,y]),address=kind==="Address";
                 if(d>(address?150:60))continue;
                 // "Utah State Capitol 350 N State St," is a building name before its address: the address stays.
-                const street=String(fields?.[0]||"").replace(/[\s,]+$/,"").replace(/^\D+\s(?=\d+[A-Za-z]?\s+\S)/,"");
-                const label=address&&Array.isArray(fields)?[/^\d/.test(street) && fields[1] && street.startsWith(fields[1])?street:[fields[1],street].filter(Boolean).join(" "),fields[3]].filter(Boolean).join(", "):name;
+                const clean=v=>String(v||"").replace(/[\s,]+$/,"").replace(/^\D+\s(?=\d+[A-Za-z]?\s+\S)/,""),street=clean(fields?.[0]);
+                const label=address&&Array.isArray(fields)?[/^\d/.test(street) && fields[1] && street.startsWith(fields[1])?street:[fields[1],street].filter(Boolean).join(" "),fields[3]].filter(Boolean).join(", "):address?clean(name):name;
                 // A place at the point comes before an address near it.
                 const score=d+(address?40:0);
                 if(label && (!best || score<best.score))best={score,label};
             }
         };
-        if(!outside && themes.length>1)for(const p of api.points||[])take([[p.name,p.kind,...p.point]]);
+        if(!outside && themes.length>1)for(const p of api.points||[])take([[p.name,p.kind,...p.point,p.postal?[p.postal.street,p.postal.number,"",p.postal.locality]:undefined]]);
         if(stream)for(const theme of themes){
             try{await within(stream.search(geographic(box),theme,project,box,streaming,()=>true,take),5000);}catch(_){}
         }
@@ -2813,7 +2824,7 @@ let top=$(".step-banner");
         hoursLater([place]);resort=()=>{if(picked===place && !itinerary && tab==="explore")explore();};
         if(!itinerary && tab==="explore")explore();
     }
-    const savedAnywhere=p=>{try{const [lat,lon]=degrees(p.point);return !!bookmarkLists.at(marks||bookmarkLists.load(),lat,lon);}catch(_){return false;}};
+    const savedAnywhere=p=>{try{const [lat,lon]=degrees(p.point);return !!bookmarkLists.at(marks||bookmarkLists.load(),lat,lon,p.name);}catch(_){return false;}};
     // The bookmarks of the lists shown on the map, as this map's pins.
     function markPins(){
         return bookmarkLists.visible(marks||bookmarkLists.load()).map(m=>({name:m.name,kind:m.kind,point:project(m.lat,m.lon),mark:m.id,symbol:listIcon(bookmarkLists.list(marks||bookmarkLists.load(),m.list)?.name),
@@ -2868,7 +2879,7 @@ let top=$(".step-banner");
     function saveSheet(){
         const p=picked;
         marks=bookmarkLists.load();
-        const [lat,lon]=degrees(p.point),old=bookmarkLists.at(marks,lat,lon);
+        const [lat,lon]=degrees(p.point),old=bookmarkLists.at(marks,lat,lon,p.name);
         const names=[...marks.lists.map(l=>l.name),...STARTERS.map(([n])=>n).filter(n=>!marks.lists.some(l=>l.name===n))];
         panel("Save to list","",button("bm-new","add","New list"),
             names.map((n,i)=>{
@@ -2877,7 +2888,7 @@ let top=$(".step-banner");
                     (on?'<input id="bm-note" type="text" maxlength="200" aria-label="Note" placeholder="Add a note" value="'+attr(old.note||"")+'">':"");
             }).join(""),false,{kind:"save",noClose:true,tools:button("bm-done","check","Done","primary done")});
         const note=$("#bm-note");
-        if(note)note.onchange=()=>{const m=bookmarkLists.at(marks,lat,lon);if(m){m.note=note.value.replace(/[<>]/g," ").trim().slice(0,200);storeMarks();}};
+        if(note)note.onchange=()=>{const m=bookmarkLists.at(marks,lat,lon,p.name);if(m){m.note=note.value.replace(/[<>]/g," ").trim().slice(0,200);storeMarks();}};
     }
     async function exportList(kind){
         const l=bookmarkLists.list(marks,markList);
@@ -2925,7 +2936,7 @@ let top=$(".step-banner");
             let l=marks.lists[index];
             if(key.startsWith("bmstart-"))try{l=bookmarkLists.create(marks,STARTERS[index][0]);}catch(e){return toast(e.message);}
             if(!l)return;
-            const [lat,lon]=degrees(picked.point),old=bookmarkLists.at(marks,lat,lon);
+            const [lat,lon]=degrees(picked.point),old=bookmarkLists.at(marks,lat,lon,picked.name);
             // A tap on the checked list takes the place out of it.
             if(old && old.list===l.id){bookmarkLists.drop(marks,old.id);return storeMarks(saveSheet);}
             try{bookmarkLists.add(marks,l.id,{name:picked.label||(picked.name==="Dropped pin"&&picked.near?picked.near:picked.name),kind:placeKind(picked),lat,lon,address:typeof picked.address==="string"?picked.address:placeAddress(picked)||picked.near||""});}catch(e){return toast(e.message);}
@@ -3163,6 +3174,8 @@ let top=$(".step-banner");
         let directory=null,exactHit=false,exactTimer=0,exactDone=null;
         const landmark=p=>gl && !intent.category && asked.includes(" ") && fold(p.name)===asked && fold(p.meta?.b||"")!==asked && !directory?.length;
         const named1=p=>gl && !intent.category && fold(p.name)===asked;
+        const branchPlace=(brand,kind,[lat,lon,town,state,country,street,branch])=>({name:branch && !fold(branch).startsWith(fold(brand))?brand+" · "+branch:brand,kind:kind+" store",point:project(lat,lon),
+            address:[street,town,state].filter(Boolean).join(", "),meta:{b:brand,c:kind+" store",n:country,r:state}});
         const asked=fold(text),loose=new Map(),starts=n=>{const f=fold(n||"");return f.length>=4 && asked.startsWith(f+" ");};
         function add(p){
             if(!p?.name || p.kind==="Address" || !Array.isArray(p.point))return;
@@ -3213,6 +3226,11 @@ let top=$(".step-banner");
         if(!live())return;
         // Chains of the bundled directory whose brand matches the query, with their branches.
         directory=(retail||[]).filter(([brand,kind])=>placeSearch.textScore({name:brand,kind:kind+" store",meta:{b:brand}},intent)>=.9);
+        // The branches of a known chain are on the phone: the ones a drive away show at once, before any tile is read.
+        if(directory.length){
+            for(const [brand,kind,branches] of directory)for(const row of branches){const p=branchPlace(brand,kind,row);if(distance(origin,p.point)<=40000)add(p);}
+            ranked=placeSearch.rank([...pool.values()],intent,origin);show();
+        }
         const loaded=new Map(),readTiles=new Set();
         let partial="",began=started;
         return rings(0);
@@ -3228,8 +3246,7 @@ let top=$(".step-banner");
             const [w,s,e,n]=bounds,inBox=pt=>pt[0]>=box[0] && pt[1]>=box[1] && pt[0]<=box[2] && pt[1]<=box[3];
             for(const [brand,kind,branches] of directory)for(const [lat,lon,town,state,country,street,branch] of branches){
                 if(lon<w || lon>e || lat<s || lat>n)continue;
-                add({name:branch && !fold(branch).startsWith(fold(brand))?brand+" · "+branch:brand,kind:kind+" store",point:project(lat,lon),
-                    address:[street,town,state].filter(Boolean).join(", "),meta:{b:brand,c:kind+" store",n:country,r:state}});
+                add(branchPlace(brand,kind,[lat,lon,town,state,country,street,branch]));
             }
             for(const [name,kind,lat,lon,town,state,address] of venues||[]){
                 if(lon<w || lon>e || lat<s || lat>n)continue;
@@ -3279,7 +3296,7 @@ let top=$(".step-banner");
             if(!live())return;
             ranked=placeSearch.rank([...pool.values()],intent,origin);
             show();
-            if((placeSearch.enough(ranked,r) || (exactHit && ranked.length)) && openNow())break;
+            if((placeSearch.enough(ranked,r) || (exactHit && ranked.length) || (directory.length && ranked.length && r>=4000)) && openNow())break;
             if(!ranked.length && r>=4000 && loose.size)break;
         }
         if(!live())return;
@@ -3402,7 +3419,7 @@ let top=$(".step-banner");
         const mine=[["home","Home","home"],["work","Work","work"]].map(([k,label,symbol])=>[stored("map."+k,null),label,symbol]).filter(([h,label])=>h && fold(label).startsWith(q));
         out.innerHTML=mine.map(([h,label,symbol])=>placeLine({...asPlace(h),name:label},symbol,h.address||h.name)).join("")+
             stored("map.labels",[]).filter(l=>starts(l.label)).slice(0,3).map(l=>placeLine({...asPlace(l),name:l.name,label:l.label},"label",l.label)).join("")+
-            recentPlaces().filter(r=>starts(r.name)).slice(0,3).map(r=>placeLine(asPlace(r),"schedule",r.address||r.kind)).join("");
+            recentPlaces().filter(r=>starts(r.name)).slice(0,3).map(r=>{const p=asPlace(r);return placeLine(p,"schedule",(r.address||placeKind(p))+(gps?" · "+metres(distance(gps,p.point)):""));}).join("");
         if(/\d/.test(q) || q.length<3)return;
         locationOverview.load().then(()=>{
             if(!towns.isConnected)return;
@@ -3972,7 +3989,7 @@ let top=$(".step-banner");
             try{ids=await regionFiles.list();}catch(_){incomplete=true;}
             // The sample maps of other parts of the world do not answer a search made somewhere else.
             const here=gl && gps?degrees(gps):null,faraway=a=>here && a.bounds && Math.hypot(a.bounds[1]-here[0],(a.bounds[0]-here[1])*Math.cos(here[0]*Math.PI/180))>1.5;
-            for(const area of [...bundled.filter(a=>!faraway(a)),...filesToSearch(ids.map(id=>({id,aliases:[]})))]){
+            for(const area of [...filesToSearch(bundled.filter(a=>!faraway(a))),...filesToSearch(ids.map(id=>({id,aliases:[]})))]){
                 if(!target.isConnected)return;
                 try{
                     let entry;
@@ -4337,7 +4354,7 @@ let top=$(".step-banner");
             const cue=itinerary?.steps[Number(key.slice(5))];
             if(cue)return walkGuide.enable().then(()=>walkGuide.say("preview",cue)).catch(()=>toast("Audio unavailable."));
         }
-        if(key.startsWith("area-"))return chooseArea(areas[Number(key.slice(5))].id);
+        if(/^area-\d+$/.test(key))return chooseArea(areas[Number(key.slice(5))].id);
         if(key.startsWith("other-")){
             const {area,hit}=others[Number(key.slice(6))];
             return chooseArea(area.id,hit);
@@ -4658,6 +4675,7 @@ let top=$(".step-banner");
         const body=e=>gl && e.target.closest(".content") && !e.target.closest(".rowline button,input,textarea,select") && !field.classList.contains("searching") &&
             field.dataset.sheet!=="full" && !["drive","walk","frame"].includes(field.dataset.view);
         const atTop=e=>{for(let el=e.target;el && el!==sheet;el=el.parentElement)if(el.scrollTop>0)return false;return true;};
+        const whole=d=>gl && field.dataset.view!=="idle" && !field.classList.contains("expanded") && d.all<=d.h+8;
         let pulls=0;
         sheet.addEventListener("touchstart",e=>{pulls=e.touches.length===1?e.touches[0].clientY:0;},{passive:true});
         sheet.addEventListener("touchmove",e=>{
@@ -4680,8 +4698,8 @@ let top=$(".step-banner");
                 try{grip.setPointerCapture(e.pointerId);}catch(_){}
             }
             const content=$(".content");
-            if(!drag){drag={h:content.getBoundingClientRect().height,y:start,t:performance.now()};field.classList.add("dragging");}
-            content.style.height=Math.max(40,Math.min(field.clientHeight-90,drag.h-(e.clientY-start)))+"px";
+            if(!drag){drag={h:content.getBoundingClientRect().height,all:content.scrollHeight,y:start,t:performance.now()};field.classList.add("dragging");}
+            content.style.height=Math.max(40,Math.min(field.clientHeight-90,whole(drag)?drag.h+12:Infinity,drag.h-(e.clientY-start)))+"px";
             fitSheet();
         });
         const end=e=>{
@@ -4690,8 +4708,9 @@ let top=$(".step-banner");
             const moved=start-e.clientY,was=field.classList.contains("expanded"),view=field.dataset.view;
             start=null;field.classList.remove("dragging");$(".content").style.height="";
             if(e.type==="pointercancel" || (Math.abs(moved)<=16)){drag=null;return fitSheet();}
-            drag=null;
-            if(moved>0)expandResults(true);
+            // All of its text shows already: it has no taller form.
+            const all=whole(drag);drag=null;
+            if(moved>0){if(!all)expandResults(true);}
             else if(was)expandResults(false);
             else if(["place","layers","more","list-options","save","depart","report"].includes(view))action("close");
             // A drag can also emit a click. Consume only that click.
