@@ -204,6 +204,7 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
                 val stream = recognizer.createStream()
                 try {
                     var text = ""
+                    var heard = 0
                     while (current === request) {
                         val frame = frames.take()
                         if (frame.isEmpty()) {
@@ -217,7 +218,9 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
                             main.post { if (current === request) request.send("partial", next) }
                         }
                         if (frame.isEmpty()) break
-                        if (text.isNotEmpty() && recognizer.isEndpoint(stream)) request.recording = false
+                        heard += frame.size
+                        // a pause after the words ends it; so do 8 seconds with no words
+                        if (if (text.isEmpty()) heard >= 128000 else recognizer.isEndpoint(stream)) request.recording = false
                     }
                     main.post { complete(request, "done", text) }
                 } finally { stream.release() }

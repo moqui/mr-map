@@ -2802,7 +2802,8 @@ let top=$(".step-banner");
         const place=p.kind!=="Coordinates";
         if(place && (placeAddress(p) || p.address || p.kind==="Address"))return;
         p.near="";
-        pointName(p.point,place?["addresses"]:undefined).then(label=>{if(!label || label===p.name)return;p.near=label;if(picked===p && !itinerary && tab==="explore")explore();}).catch(()=>{});
+        // A dropped pin shows an address (Google Maps); with none near, the name of the place there.
+        pointName(p.point,["addresses"]).then(label=>label||place?label:pointName(p.point)).then(label=>{if(!label || label===p.name)return;p.near=label;if(picked===p && !itinerary && tab==="explore")explore();}).catch(()=>{});
     }
     // A place tapped on the drawn map: its card at once, then its address, phone, website and hours from the place tiles.
     async function selectShown(hit){
@@ -4197,7 +4198,7 @@ let top=$(".step-banner");
             if(state==="denied")return toast("Allow microphone access in Android app settings to search by voice.");
             if(state==="busy" || state==="microphone")return toast("Microphone unavailable. Try again.");
             const query=(text||"").trim().replace(/^(find|search for)\s+/i,"").replace(/[.?!]+$/,"").trim();
-            if(state!=="done" || !query)return toast("Could not recognize a place. Try again or type it.");
+            if(state!=="done" || !query)return toast(state==="done"?"Did not hear a place. Try again or type it.":"Voice search failed. Try again or type a place.");
             search(query,true,true);
         };
         speech=setTimeout(()=>{stopVoice();toast("Voice search timed out. Try again.");},45000);
