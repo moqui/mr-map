@@ -62,6 +62,7 @@
     const isDark=()=>theme()==="dark" || (theme()==="auto" && !!darkMedia?.matches);
     const applyTheme=()=>{field.dataset.theme=isDark()?"dark":"light";gl?.set({dark:isDark(),feet:miles()});screenBars(true);};
     // The map under the status bar (MapScreen.kt): the port gives the bar's height, and the controls stay below it.
+    const phoneScreen=m=>{try{window.mapScreen?.postMessage(JSON.stringify(m));}catch{}};
     const screenBars=under=>{try{window.mapScreen?.postMessage(JSON.stringify({under,dark:isDark()}));}catch{}};
     if(window.mapScreen)window.mapScreen.onmessage=e=>{try{field.style.setProperty("--safe",Number(JSON.parse(e.data).top||0)+"px");}catch{}};
     addEventListener("pagehide",()=>screenBars(false));addEventListener("pageshow",e=>{if(e.persisted)screenBars(true);});
@@ -69,9 +70,11 @@
     let shotAt=0;
     function keepShot(){
         if(field.classList.contains("shot")){field.classList.remove("shot");field.style.backgroundImage="";}
+        // The live map is drawn: the start picture of the phone (MapScreen.kt) goes away.
+        if(!shotAt)phoneScreen({ready:true});
         if(Date.now()-shotAt<20000 || !following && shotAt || trip || picked || near || tracking || field.dataset.view!=="idle")return;
         shotAt=Date.now();
-        setTimeout(()=>{if(!trip && !picked && !near && field.dataset.view==="idle")gl?.snapshot?.(url=>{try{if(url && url.length<600000)localStorage.setItem("map.shot",url);}catch(_){}});},600);
+        setTimeout(()=>{if(!trip && !picked && !near && field.dataset.view==="idle"){gl?.snapshot?.(url=>{try{if(url && url.length<600000)localStorage.setItem("map.shot",url);}catch(_){}});if(!$(".alert")?.offsetHeight && document.activeElement!==$("input") && !field.classList.contains("expanded"))phoneScreen({keep:true,dark:isDark()});}},600);
     }
     try{
         gl=window.mapGl?.create({read:readTile,online:()=>streaming && navigator.onLine!==false,pack:()=>data && !data.virtual?data:null,degrees:()=>degrees,
@@ -862,7 +865,7 @@
             '<div class="day-sum">'+totals+'</div>'+(d.items.length?'<div class="day-list">'+d.items.map((x,i)=>x.type==="stop"?
                 '<button type="button" class="item line" data-act="tlstop-'+i+'"><span class="disc on">'+icon("location_on")+'</span><span>'+escape(stopNames.get(x.lat.toFixed(4)+x.lon.toFixed(4))||"Stop")+'<small>'+t(x.from)+" – "+t(x.to)+" · "+duration((x.to-x.from)/1000)+'</small></span></button>':
                 '<div class="item line"><span class="disc">'+icon(modeIcons[x.mode])+'</span><span>'+{drive:"Driving",walk:"Walking",bike:"Cycling"}[x.mode]+'<small>'+metres(x.metres)+" · "+duration((x.to-x.from)/1000)+" · "+t(x.from)+" – "+t(x.to)+'</small></span></div>').join("")+'</div>':'<p class="hint">No visits on this day.</p>')+
-            (d.items.length?button("timeline-erase","delete","Delete this day","item line"):"")+button(mapTimeline.on()?"timeline-off":"timeline-on",mapTimeline.on()?"pause":"play_arrow",mapTimeline.on()?"Turn the timeline off":"Turn the timeline on","item line")+button("timeline-clear","delete_forever","Delete all of the timeline","item line danger"),false,{kind:"timeline"});
+            button(mapTimeline.on()?"timeline-off":"timeline-on",mapTimeline.on()?"pause":"play_arrow",mapTimeline.on()?"Turn the timeline off":"Turn the timeline on","item line")+button("timeline-clear","delete_forever","Delete all of the timeline","item line danger"),false,{kind:"timeline",tools:d.items.length?button("timeline-erase","delete","Delete this day","",false):""});
         $("#timeline-day").onchange=e=>{const [y,m,dd]=e.target.value.split("-").map(Number);if(y)timelinePanel(new Date(y,m-1,dd).getTime());};
         routeShown="";
         const pts=d.items.flatMap(x=>x.type==="stop"?[project(x.lat,x.lon)]:x.line.map(q=>project(...q)));
@@ -2071,16 +2074,19 @@ let top=$(".step-banner");
     // arrival card, the banner and an ETA share then say a name, not numbers.
     const coordName=n=>n==="Dropped pin" || /^-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?$/.test(String(n||"").trim());
     const goalName=g=>g?(g.label||g.name||"the destination"):"the destination";
+    // "Utah State Capitol 350 N State St,": some map data puts the address behind the name. The name is what counts.
+    const bareName=n=>String(n||"").replace(/[\s,]+$/,"").replace(/^(\D{4,}?)\s+\d+\s+([NSEW]|North|South|East|West)\.?\s.*$/,"$1");
     async function pointName(point,themes=["places","addresses"]){
         const box=[point[0]-150,point[1]-150,point[0]+150,point[1]+150];
         let best=null;
         const take=places=>{
             for(const [name,kind,x,y,fields] of places){
+                if(name==="My location")continue;
                 const d=distance(point,[x,y]),address=kind==="Address";
                 if(d>(address?150:60))continue;
                 // "Utah State Capitol 350 N State St," is a building name before its address: the address stays.
                 const clean=v=>String(v||"").replace(/[\s,]+$/,"").replace(/^\D+\s(?=\d+[A-Za-z]?\s+\S)/,""),street=clean(fields?.[0]);
-                const label=address&&Array.isArray(fields)?[/^\d/.test(street) && fields[1] && street.startsWith(fields[1])?street:[fields[1],street].filter(Boolean).join(" "),fields[3]].filter(Boolean).join(", "):address?clean(name):name;
+                const label=address&&Array.isArray(fields)?[/^\d/.test(street) && fields[1] && street.startsWith(fields[1])?street:[fields[1],street].filter(Boolean).join(" "),fields[3]].filter(Boolean).join(", "):address?clean(name):bareName(name);
                 // A place at the point comes before an address near it.
                 const score=d+(address?40:0);
                 if(label && (!best || score<best.score))best={score,label};
@@ -3208,7 +3214,10 @@ let top=$(".step-banner");
         const openNow=()=>placeSort!=="open" || sortPlaces(ranked).length>=3;
         resort=()=>{show();if(done && !openNow() && ringAt+1<placeSearch.radii.length && placeSearch.radii[ringAt]<25000){done=false;status="Searching…";show();rings(ringAt+1);}};
         let soonTimer=0;
-        const soon=()=>{if(!soonTimer)soonTimer=setTimeout(()=>{soonTimer=0;if(!live() || done)return;ranked=placeSearch.rank([...pool.values()],intent,origin);if(ranked.length>=3)show();},220);};
+        const soon=()=>{if(!soonTimer)soonTimer=setTimeout(()=>{soonTimer=0;if(!live() || done)return;ranked=placeSearch.rank([...pool.values()],intent,origin);if(ranked.length>=3){show();early();}},220);};
+        // The map moves to the first good results at once, and again at the end if the person did not move it.
+        let shownAll=false;
+        const early=()=>{if(!gl || shownAll || !live() || distance(request.center,center)>1)return;shownAll=true;showAll(request);};
         // The open map answers at once, before any other map or tile is read.
         if(!outside){
             const t0=performance.now();
@@ -3230,6 +3239,7 @@ let top=$(".step-banner");
         if(directory.length){
             for(const [brand,kind,branches] of directory)for(const row of branches){const p=branchPlace(brand,kind,row);if(distance(origin,p.point)<=40000)add(p);}
             ranked=placeSearch.rank([...pool.values()],intent,origin);show();
+            if(ranked.length)early();
         }
         const loaded=new Map(),readTiles=new Set();
         let partial="",began=started;
@@ -3318,7 +3328,7 @@ let top=$(".step-banner");
             return one.meta?.p || one.meta?.u?undefined:fillPlace(one);
         }
         show();
-        showAll(request);
+        if(!shownAll || distance(request.center,center)<1)showAll(request);
         }
     }
     // The map moves out until the best places show above the sheet.
@@ -4016,7 +4026,7 @@ let top=$(".step-banner");
                     }
                 }catch(_){incomplete=true;}
             }
-            if(target.isConnected && !areas.length && !results.length && !others.length && q.length>=3){
+            if(target.isConnected && !areas.length && !results.length && !others.length && q.length>=3 && !$("#cities")?.children.length){
                 try{
                     await locationOverview.load();
                     if(!target.isConnected)return;
@@ -4467,7 +4477,11 @@ let top=$(".step-banner");
             const m=key.slice(5);
             if(!trip || tracking)return;
             trip.transitPick=null;routeShown="";
-            if(!trip.routes[m] && trip.state[m]==="…"){trip.want=m;return toast("Finding the way…");}
+            if(!trip.routes[m] && trip.state[m]==="…"){
+                trip.want=m;
+                for(const b of field.querySelectorAll(".mode"))b.setAttribute("aria-selected",String(b.dataset.act===key));
+                return toast("Finding the way…");
+            }
             if(!trip.routes[m])return toast(modeNames[m]+": "+(trip.state[m]||"Still planning…"));
             trip.mode=m;itinerary=trip.routes[m];fit([...itinerary.line]);return explore();
         }
@@ -4675,7 +4689,7 @@ let top=$(".step-banner");
         const body=e=>gl && e.target.closest(".content") && !e.target.closest(".rowline button,input,textarea,select") && !field.classList.contains("searching") &&
             field.dataset.sheet!=="full" && !["drive","walk","frame"].includes(field.dataset.view);
         const atTop=e=>{for(let el=e.target;el && el!==sheet;el=el.parentElement)if(el.scrollTop>0)return false;return true;};
-        const whole=d=>gl && field.dataset.view!=="idle" && !field.classList.contains("expanded") && d.all<=d.h+8;
+        const whole=d=>gl && ["depart","layers","more","list-options","save","report","frame"].includes(field.dataset.view) && !field.classList.contains("expanded") && d.all<=d.h+8;
         let pulls=0;
         sheet.addEventListener("touchstart",e=>{pulls=e.touches.length===1?e.touches[0].clientY:0;},{passive:true});
         sheet.addEventListener("touchmove",e=>{
@@ -5229,7 +5243,7 @@ let top=$(".step-banner");
             button("data","close","Cancel")+button("frame-get","download","Download","primary")+'</div>',false,{kind:"frame",noClose:true});
         render();frameSize();
     }
-    // The size: a few tiles of the frame are read and packed as the download packs them, then taken for all of them.
+    // The size: some tiles of the frame are read and packed as the download packs them, then taken for all of them.
     function frameSize(){
         clearTimeout(frameTimer);
         frameTimer=setTimeout(async()=>{
@@ -5245,12 +5259,17 @@ let top=$(".step-banner");
             if(big){out.textContent="This area is too large. Zoom in.";return;}
             out.textContent="Working out the size…";
             const ranges=streetStream.ranges(bounds),read=window.mapReader?.();let bytes=0;
-            await Promise.all(ranges.filter(r=>r.z>=13).map(async r=>{
-                const cx=r.l+Math.floor(r.width/2),cy=r.t+Math.floor(r.count/r.width/2),id=[r.theme,r.z,cx,cy].join("/");
-                if(!f.sizes.has(id))f.sizes.set(id,await within(streetStream.packedSize(r.theme,r.z,cx,cy,read),9000).catch(()=>null)??120000);
-                // Half of the tiles are thinner than the one in the middle.
-                bytes+=f.sizes.get(id)*r.count*.7;
-            }));
+            // The wide zooms are about 5 MB for any area. The rest: five tiles of each kind, spread over the frame.
+            bytes=5*1048576;
+            await Promise.all([...ranges.filter(r=>r.z>=12).map(async r=>{
+                const high=r.count/r.width,some=[[.5,.5],[.25,.3],[.75,.7],[.7,.25],[.3,.75]].map(([u,v])=>[r.l+Math.floor(r.width*u),r.t+Math.floor(high*v)]);
+                const sizes=await Promise.all(some.map(async([x,y])=>{
+                    const id=[r.theme,r.z,x,y].join("/");
+                    if(!f.sizes.has(id))f.sizes.set(id,await within(streetStream.packedSize(r.theme,r.z,x,y,read),9000).catch(()=>null)??60000);
+                    return f.sizes.get(id);
+                }));
+                bytes+=sizes.reduce((a,b)=>a+b,0)/sizes.length*r.count;
+            }),within(streetStream.elevationPlan(bounds,read),9000).then(p=>{bytes+=p?.bytes||0;}).catch(()=>{})]);
             if(framed!==f || f.key!==key || !out.isConnected)return;
             const mb=bytes/1048576;f.wide=wide;
             out.textContent="About "+(mb<10?mb.toFixed(0)||1:Math.round(mb/5)*5)+" MB · "+metres(wide*1000)+" × "+metres(high*1000)+(navigator.onLine===false?" · No network":"");

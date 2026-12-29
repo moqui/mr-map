@@ -303,8 +303,8 @@
 #field .day-row label {position:relative;display:flex;align-items:center;font-size:17px;font-weight:500;min-height:44px;padding:0 10px}
 #field .day-row input {position:absolute;inset:0;opacity:0;width:100%;height:100%}#field .day-row input::-webkit-calendar-picker-indicator {position:absolute;inset:0;width:100%;height:100%}
 #field .day-row .gap {width:44px}
-#field .day-sum {display:flex;gap:22px;overflow-x:auto;scrollbar-width:none;padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
-#field .day-sum span:not(.icon) {display:grid;grid-template-columns:auto auto;column-gap:10px;align-items:center;white-space:nowrap}#field .day-sum b {font-weight:500;font-size:14px}#field .day-sum small {grid-column:2;margin:0}#field .day-sum .icon {grid-row:span 2}
+#field .day-sum {display:flex;gap:12px;justify-content:space-between;overflow-x:auto;scrollbar-width:none;padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+#field .day-sum span:not(.icon) {display:grid;grid-template-columns:auto auto;column-gap:7px;align-items:center;white-space:nowrap}#field .day-sum b {font-weight:500;font-size:14px}#field .day-sum small {grid-column:2;margin:0}#field .day-sum .icon {grid-row:span 2}
 #field[data-view=timeline] nav,#field[data-view=timeline] .rail .go {display:none}
 #field .rail .on {color:var(--blue)}
 
