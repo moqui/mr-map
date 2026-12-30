@@ -199,12 +199,15 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
                 modelConfig = OnlineModelConfig(
                     transducer = OnlineTransducerModelConfig(encoder = ModelJob.path("voice/encoder.int8.onnx"),
                         decoder = ModelJob.path("voice/decoder.int8.onnx"), joiner = ModelJob.path("voice/joiner.int8.onnx")),
-                    tokens = ModelJob.tokens(activity), numThreads = 2), enableEndpoint = true))
+                    tokens = ModelJob.tokens(activity),
+                    numThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)), enableEndpoint = true))
             try {
                 val stream = recognizer.createStream()
                 try {
                     var text = ""
                     var heard = 0
+                    // the model loses a word at the very start of its sound: "Fifty West Broadway" became "West Broadway"
+                    stream.acceptWaveform(FloatArray(8000), 16000)
                     while (current === request) {
                         val frame = frames.take()
                         if (frame.isEmpty()) {

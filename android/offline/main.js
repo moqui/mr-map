@@ -3406,8 +3406,8 @@ let top=$(".step-banner");
             if(tiles.length)read.push(stream.search(bounds,"addresses",project,box,streaming && !stored,live,list=>{
                 keep(list);
                 if(list.some(a=>Array.isArray(a[4]) && localMap.addressKey(a[4][1]+" "+a[4][0])?.query===key.query))early();
-            },tiles));
-            if(r<=4000)read.push(stream.search(bounds,"places",project,box,streaming,live,fromPlaces).then(()=>""));
+            },tiles,key.plain));
+            if(r<=4000)read.push(stream.search(bounds,"places",project,box,streaming,live,fromPlaces,undefined,key.plain).then(()=>""));
             if(read.length){
                 const answer=await within(Promise.race([hit,Promise.all(read).then(a=>a[0])]),Math.max(50,limit-(Date.now()-started)));
                 if(answer)status=answer;
@@ -3595,6 +3595,8 @@ let top=$(".step-banner");
         const live=()=>target?.isConnected && $("input").value.trim()===text.trim();
         await new Promise(done=>setTimeout(done,250));
         if(!live())return;
+        // No place has an address as its name: 36 place tiles here would only hold up the address search after Search.
+        if(localMap.isAddress?.(text))return;
         // About 5 km around the car (or the map center), whatever the zoom: a place to drive to. 36 place tiles at most,
         // so the search reads every tile instead of a sample.
         const origin=gps && Date.now()-fixTime<=120000?gps:center.slice();

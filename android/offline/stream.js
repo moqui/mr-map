@@ -170,11 +170,14 @@ window.streetStream=(()=>{
         }else if((right-left+1)*(bottom-top+1)<=400)for(let x=left;x<=right;x++)for(let y=top;y<=bottom;y++)add(x,y);
         return tiles.sort((a,b)=>Math.hypot(a.x-cx,a.y-cy)-Math.hypot(b.x-cx,b.y-cy));
     }
-    function searchPoints(bytes,tile,theme,project,box){
+    // `word`: only the points with this word in their address, for an address search. A city tile has thousands of points, and
+    // reading the parts of each one took seconds on a phone.
+    function searchPoints(bytes,tile,theme,project,box,word=""){
+        const has=text=>!word || (/[^\x00-\x7f]|\\u/.test(text)?window.localMap.fold(text.replace(/\\u([0-9a-f]{4})/gi,(_,h)=>String.fromCharCode(parseInt(h,16)))):text.toLowerCase()).includes(word);
         const address=theme==="addresses",layer=vectorMaps.decode(bytes)[address?"address":"place"],places=[];
         for(let i=0;i<(layer?.length||0);i++){
             const f=layer.feature(i),p=f.properties,pt=f.loadGeometry()[0]?.[0];
-            if(!pt || f.type!==1 || p.operating_status==="permanently_closed")continue;
+            if(!pt || f.type!==1 || p.operating_status==="permanently_closed" || !has(address?String(p.street||""):String(p.addresses||"")))continue;
             const [x,y]=project(lat(tile.y+pt.y/f.extent,tile.n),lon(tile.x+pt.x/f.extent,tile.n));
             if(x<box[0]||y<box[1]||x>box[2]||y>box[3])continue;
             if(address && p.street && p.number){
@@ -1118,7 +1121,7 @@ window.streetStream=(()=>{
         }
         // Search uses the same disk budget as browsing. Do not send the search string.
         // `given`: the tiles to read (nearTiles), instead of the tiles of `bounds`.
-        async function search(bounds,theme,project,box,online,valid,accept,given){
+        async function search(bounds,theme,project,box,online,valid,accept,given,word=""){
             const token=generation,tiles=given||searchTiles(bounds,theme),missing=[];
             if(!tiles)return "Partial coverage";
             const summary=tiles.partial?"Sample of this area":"";
@@ -1126,7 +1129,7 @@ window.streetStream=(()=>{
 
             const live=()=>token===generation && valid();
             function decode(tile,bytes){
-                if(bytes.byteLength && live())accept(searchPoints(bytes,tile,theme,project,box));
+                if(bytes.byteLength && live())accept(searchPoints(bytes,tile,theme,project,box,word));
             }
             for(const tile of tiles){
                 if(!live())return;

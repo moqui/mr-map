@@ -612,7 +612,8 @@
         if(!road.some(w=>streetTypes.has(w) || directions.has(w)) && !(parts[1].length>=2 && road.length>=2))return null;
         const words=road.filter(w=>!directions.has(w) && !streetTypes.has(w) && !["unit","apt","suite"].includes(w));
         const word=words.sort((a,b)=>b.length-a.length)[0]||road[0];
-        return {query,number:parts[1],road:parts[2],word};
+        // `plain`: the word as the map data writes it, when no short form can stand for it ("South" can be "S").
+        return {query,number:parts[1],road:parts[2],word,plain:words.length && /^[a-z0-9]{3,}$/.test(word)?word:""};
     }
     const isAddress=text=>!!addressKey(text);
     // A postal record as North American mail writes it: "451 S State St #2", "Salt Lake City, UT 84111".
