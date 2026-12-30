@@ -256,6 +256,8 @@ window.mapGl = (() => {
                 trafficData = {type: "FeatureCollection", features: features.map(f => ({type: "Feature", properties: {color: f.color}, geometry: {type: "LineString", coordinates: f.line.map(([la, lo]) => [lo, la])}}))};
                 map.getSource("traffic")?.setData(trafficData);
             },
+            // Is a part of the map on the screen empty? A tile that was missing earlier, or beside the screen, does not count.
+            hole() { return tiles.missing.size > 0 && mapTiles.holeAt(tiles.missing, map.getZoom(), [[.5, .3], [.5, .6], [.15, .15], [.85, .15], [.15, .6], [.85, .6]].map(([x, y]) => { const r = map.getContainer(), p = map.unproject([r.clientWidth * x, r.clientHeight * y]); return [p.lat, p.lng]; })); },
             // The open walking map or a finished download changed: read the tiles that had nothing again.
             refresh() { if (tiles.missing.size) { tiles.missing.clear(); map.refreshTiles?.("map"); } },
             redraw() { if (!lost) map.redraw(); }

@@ -265,6 +265,23 @@ test("Keep city metadata on downloaded businesses and match imported venue addre
         assert.equal(index.search("corner books other city",[0,0]).length,0);
     }finally{vectorMaps.decode=decode;}
 });
+test("An address search reads only the points with its street word, also with accents",()=>{
+    const decode=vectorMaps.decode,box=[0,0,3,3],tile={x:1,y:1,n:2};
+    try{
+        const points=list=>({length:list.length,feature:i=>({type:1,extent:4096,properties:list[i],loadGeometry:()=>[[{x:20,y:30}]]})});
+        vectorMaps.decode=()=>({address:points([{street:"W Broadway",number:"50"},{street:"300 South",number:"50"},{street:"Rúa Béjar",number:"4"}]),
+            place:points([{"@name":"Shop",addresses:JSON.stringify([{freeform:"48 W Broadway"}])},{"@name":"Cafe",addresses:'[{"freeform":"4 Rua B\\u00e9jar"}]'},{"@name":"Bank",addresses:null}])});
+        const names=(theme,word)=>streetStream.searchPoints(new ArrayBuffer(0),tile,theme,()=>[2,2],box,word).filter(r=>theme==="addresses"||r[1]!=="Address").map(r=>r[0]);
+        assert.deepEqual(names("addresses","broadway"),["W Broadway 50"]);
+        assert.deepEqual(names("addresses","bejar"),["Rúa Béjar 4"]);
+        assert.equal(names("addresses").length,3);
+        assert.deepEqual(names("places","broadway"),["Shop"]);
+        assert.deepEqual(names("places","bejar"),["Cafe"]);
+        assert.equal(names("places").length,3);
+    }finally{vectorMaps.decode=decode;}
+    assert.equal(localMap.addressKey("50 W Broadway").plain,"broadway");
+    assert.equal(localMap.addressKey("12 S South St").plain,"");   // the map data can write "S"
+});
 test("Offer a separate path endpoint without extending the route to the pin",()=>{
     const graph=localMap.index({places:[],edges:[[0,1,3,"Footway",[[10,10],[450,10]]]]});
     const trip=graph.pathApproach([20,10],[360,90]);

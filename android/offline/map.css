@@ -239,7 +239,7 @@
 #field .nav-banner .lanes {display:flex;gap:4px;margin-top:8px}
 #field .nav-banner .lanes .icon {font-size:28px;opacity:.45;background:#ffffff1f;border-radius:6px;padding:2px}
 #field .nav-banner .lanes .icon.use {opacity:1;background:#ffffff40}
-#field .nav-banner .camera-ahead {flex:1 1 100%;display:flex;flex-direction:row;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#d96a00;color:#fff}#field .nav-banner .camera-ahead.police {background:#1a56c4}
+#field .nav-banner .camera-ahead {flex:1 1 100%;display:flex;flex-direction:row;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#d96a00;color:#fff}#field .nav-banner .camera-ahead.police {background:#1a56c4}#field .nav-banner .camera-ahead.lost {background:#3c4043}
 #field .nav-banner .camera-ahead span:not(.icon) {font-size:16px}
 #field:not(.gl).driving canvas {top:-35%;height:135%}
 #field:not(.gl).driving.follow canvas {transform:perspective(1100px) rotateX(36deg) scale(1.3);transform-origin:50% 76%}
@@ -303,8 +303,8 @@
 #field .day-row label {position:relative;display:flex;align-items:center;font-size:17px;font-weight:500;min-height:44px;padding:0 10px}
 #field .day-row input {position:absolute;inset:0;opacity:0;width:100%;height:100%}#field .day-row input::-webkit-calendar-picker-indicator {position:absolute;inset:0;width:100%;height:100%}
 #field .day-row .gap {width:44px}
-#field .day-sum {display:flex;gap:22px;overflow-x:auto;scrollbar-width:none;padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
-#field .day-sum span:not(.icon) {display:grid;grid-template-columns:auto auto;column-gap:10px;align-items:center;white-space:nowrap}#field .day-sum b {font-weight:500;font-size:14px}#field .day-sum small {grid-column:2;margin:0}#field .day-sum .icon {grid-row:span 2}
+#field .day-sum {display:flex;gap:12px;justify-content:space-between;overflow-x:auto;scrollbar-width:none;padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+#field .day-sum span:not(.icon) {display:grid;grid-template-columns:auto auto;column-gap:7px;align-items:center;white-space:nowrap}#field .day-sum b {font-weight:500;font-size:14px}#field .day-sum small {grid-column:2;margin:0}#field .day-sum .icon {grid-row:span 2}
 #field[data-view=timeline] nav,#field[data-view=timeline] .rail .go {display:none}
 #field .rail .on {color:var(--blue)}
 

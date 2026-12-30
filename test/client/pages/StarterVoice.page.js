@@ -46,6 +46,20 @@ test("Voice search handles setup before using the offline place index",async()=>
     assert.ok(messages.at(-1).startsWith("cancel:"));
     late("done","Utah");
     assert.equal(get("input").value,"Orum Public Library");
+    // At the time limit, the words heard so far are the search; with none, a notice.
+    for(const [words,value] of [["Search for Orem Public Library","Orem Public Library"],["",null]]){
+        const before=get("input").value;
+        window.mapVoiceLimit=20;
+        mic();
+        const slow=reply();
+        slow("listening");
+        if(words)slow("partial",words);
+        await new Promise(done=>setTimeout(done,60));
+        delete window.mapVoiceLimit;
+        assert.equal(get("input").value,value??before);
+        if(!words)assert.ok(get(".notice").textContent.includes("timed out"));
+    }
+    get("input").value="Orum Public Library";
     mic();
     const stale=reply();
     get("input").value="Coffee";

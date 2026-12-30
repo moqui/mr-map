@@ -170,11 +170,14 @@ window.streetStream=(()=>{
         }else if((right-left+1)*(bottom-top+1)<=400)for(let x=left;x<=right;x++)for(let y=top;y<=bottom;y++)add(x,y);
         return tiles.sort((a,b)=>Math.hypot(a.x-cx,a.y-cy)-Math.hypot(b.x-cx,b.y-cy));
     }
-    function searchPoints(bytes,tile,theme,project,box){
+    // `word`: only the points with this word in their address, for an address search. A city tile has thousands of points, and
+    // reading the parts of each one took seconds on a phone.
+    function searchPoints(bytes,tile,theme,project,box,word=""){
+        const has=text=>!word || (/[^\x00-\x7f]|\\u/.test(text)?window.localMap.fold(text.replace(/\\u([0-9a-f]{4})/gi,(_,h)=>String.fromCharCode(parseInt(h,16)))):text.toLowerCase()).includes(word);
         const address=theme==="addresses",layer=vectorMaps.decode(bytes)[address?"address":"place"],places=[];
         for(let i=0;i<(layer?.length||0);i++){
             const f=layer.feature(i),p=f.properties,pt=f.loadGeometry()[0]?.[0];
-            if(!pt || f.type!==1 || p.operating_status==="permanently_closed")continue;
+            if(!pt || f.type!==1 || p.operating_status==="permanently_closed" || !has(address?String(p.street||""):String(p.addresses||"")))continue;
             const [x,y]=project(lat(tile.y+pt.y/f.extent,tile.n),lon(tile.x+pt.x/f.extent,tile.n));
             if(x<box[0]||y<box[1]||x>box[2]||y>box[3])continue;
             if(address && p.street && p.number){
@@ -473,10 +476,15 @@ window.streetStream=(()=>{
     // meets; they also drop the junction point from a straight line. Within one tile, a piece end that meets nothing
     // joins the closest point of another piece within 9 tile pixels (about 4 m), or the middle of a line within 6,
     // except on a bridge or in a tunnel (another level).
+    // `at`: the pixel of each point beside its key (segmentPieces), dropped at the end; without it, read from the key.
     function joinEnds(pieces){
+        try{return joinedEnds(pieces);}finally{for(const p of pieces)delete p.at;}
+    }
+    function joinedEnds(pieces){
         const uses=new Map(),parsed=new Map();
         for(const p of pieces)for(const [i,k] of p.keys.entries())uses.set(k,(uses.get(k)||0)+(i===0 || i===p.keys.length-1?2:1));
         const pixel=k=>{if(k.startsWith("e:"))return null;let q=parsed.get(k);if(!q){q=k.split(":").map(Number);parsed.set(k,q);}return q;};
+        for(const p of pieces)p.at??=p.keys.map(pixel);
         const level=p=>/is_bridge|is_tunnel/.test(String(p.props.road_flags||""));
         // A cell as one number: 2^22 cells of 32 pixels each way at zoom 14.
         const cell=32,id=(cx,cy)=>cx*4194304+cy,cellOf=(x,y)=>id(Math.floor(x/cell),Math.floor(y/cell));
@@ -485,7 +493,7 @@ window.streetStream=(()=>{
         for(const p of pieces){
             if(level(p))continue;
             for(const i of [0,p.keys.length-1]){
-                const q=pixel(p.keys[i]);
+                const q=p.at[i];
                 if(!q || uses.get(p.keys[i])!==2)continue;
                 ends.push([p,i]);
                 const cx=Math.floor(q[0]/cell),cy=Math.floor(q[1]/cell);
@@ -497,7 +505,7 @@ window.streetStream=(()=>{
         const put=(map,c,v)=>{if(!near.has(c))return;if(!map.has(c))map.set(c,[]);map.get(c).push(v);};
         const indexLines=p=>{
             for(let j=0;j+1<p.keys.length;j++){
-                const u=pixel(p.keys[j]),v=pixel(p.keys[j+1]);
+                const u=p.at[j],v=p.at[j+1];
                 if(!u || !v)continue;
                 const wx=v[0]-u[0],wy=v[1]-u[1],steps=Math.max(1,Math.ceil(Math.sqrt(wx*wx+wy*wy)/cell));
                 let last=-1;
@@ -510,26 +518,26 @@ window.streetStream=(()=>{
         };
         for(const p of pieces){
             if(level(p))continue;
-            p.keys.forEach((k,j)=>{const q=pixel(k);if(q)put(points,cellOf(q[0],q[1]),[q,k,p,p.coords[j]]);});
+            for(let j=0;j<p.keys.length;j++){const q=p.at[j];if(q){const c=cellOf(q[0],q[1]);if(near.has(c))put(points,c,[q,p.keys[j],p,p.coords[j]]);}}
             indexLines(p);
         }
         const around=(map,q,f)=>{const cx=Math.floor(q[0]/cell),cy=Math.floor(q[1]/cell);for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++)for(const v of map.get(id(cx+dx,cy+dy))||[])f(v);};
         for(const [p,i] of ends){
-            const k=p.keys[i],q=pixel(k);
+            const k=p.keys[i],q=p.at[i];
             if(uses.get(k)!==2)continue;
             let best=null;
             around(points,q,([r,key,other,at])=>{
                 if(other===p || key===k || key===p.keys[p.keys.length-1-i])return;
                 const d=Math.hypot(r[0]-q[0],r[1]-q[1]);
-                if(d<=9 && (!best || d<best.d))best={d,key,at};
+                if(d<=9 && (!best || d<best.d))best={d,key,at,r};
             });
-            if(best){p.keys[i]=best.key;p.coords[i]=best.at;continue;}
+            if(best){p.keys[i]=best.key;p.coords[i]=best.at;p.at[i]=best.r;continue;}
             // The tiles also drop the junction point from a straight road: the end then meets the middle of a line
             // of another piece. That line gets a point there, with the end's key.
             let hit=null;
             around(lines,q,([other,j])=>{
                 if(other===p)return;
-                const u=pixel(other.keys[j]),v=pixel(other.keys[j+1]);
+                const u=other.at[j],v=other.at[j+1];
                 if(!u || !v)return;
                 const ex=v[0]-u[0],ey=v[1]-u[1],len=ex*ex+ey*ey;
                 if(!len)return;
@@ -540,7 +548,7 @@ window.streetStream=(()=>{
             });
             if(!hit)continue;
             const o=hit.other,c0=o.coords[hit.j],c1=o.coords[hit.j+1];
-            o.keys.splice(hit.j+1,0,k);
+            o.keys.splice(hit.j+1,0,k);o.at.splice(hit.j+1,0,q);
             o.coords.splice(hit.j+1,0,[c0[0]+(c1[0]-c0[0])*hit.t,c0[1]+(c1[1]-c0[1])*hit.t]);
             p.coords[i]=o.coords[hit.j+1];
             uses.set(k,3);
@@ -690,7 +698,7 @@ window.streetStream=(()=>{
                         ...(p.oneway===1||p.oneway===-1?{access_restrictions:'[{"access_type":"denied","when":{"heading":"'+(p.oneway===1?"backward":"forward")+'"}}]'}:{})};
                     for(const line of f.loadGeometry()){
                         let run=null;const end=()=>{if(run && run.keys.length>1)own.push(run);run=null;};
-                        const add=(px,py,key)=>{run??={props,keys:[],coords:[]};if(run.keys.at(-1)===key)return;run.keys.push(key);run.coords.push([lon((ox+px)/e,n),lat((oy+py)/e,n)]);};
+                        const add=(px,py,key)=>{run??={props,keys:[],coords:[],at:[]};if(run.keys.at(-1)===key)return;run.at.push(key[0]==="e"?null:[ox+px,oy+py]);run.keys.push(key);run.coords.push([lon((ox+px)/e,n),lat((oy+py)/e,n)]);};
                         const inside=q=>q.x>=0 && q.x<=e && q.y>=0 && q.y<=e;
                         // The key of a cut at the tile edge: the same place, within 6 m, in both tiles.
                         const cut=(x1,y1)=>{const cx=Math.round(x1),cy=Math.round(y1),across=cx===0||cx===e;return [x1,y1,meet(props.class+(across?"x"+(ox+cx):"y"+(oy+cy)),across?oy+y1:ox+x1)];};
@@ -774,7 +782,7 @@ window.streetStream=(()=>{
             }
             return [...out.values()];
         };
-        let led=0;
+        let led=0,way=null;   // `way`: the route found on the final graph, for the caller (no second search)
         for(const [a,b] of legs){
             const leg=metres(a,b);
             if(car && guide && online && leg>12000 && leg<=400000){
@@ -785,7 +793,7 @@ window.streetStream=(()=>{
                     // Enough when the detailed roads give a way about as fast as the trial said (its speeds are only the usual ones).
                     const r=modeRouter.route(graph??=modeRouter.build(pieces(),project,["drive"]),"drive",project(...a),project(...b));
                     log?.({led:r&&Math.round(r.seconds),tiles:tiles.size});
-                    if(r && r.seconds<ways[0].seconds*1.35){led++;continue;}
+                    if(r && r.seconds<ways[0].seconds*1.35){led++;way={graph,route:r};continue;}
                 }
             }
             if(leg<=15000)await load(corridorTiles(a,b,Math.ceil(leg/1000)+4,Math.max(1200,leg*.25)),4);
@@ -856,7 +864,7 @@ window.streetStream=(()=>{
         }
         await load([...crossed.values()],4);
         const levels=[...level.values()];
-        return {pieces:pieces(),graph:built(),tiles:tiles.size,full:levels.filter(l=>l===4).length,main:levels.filter(l=>l===3).length,
+        return {pieces:pieces(),graph:built(),route:legs.length===1 && way?.graph===graph?way.route:null,tiles:tiles.size,full:levels.filter(l=>l===4).length,main:levels.filter(l=>l===3).length,
             fast:levels.filter(l=>l<=2).length,rounds,missing:counts.missing,fetched:counts.fetched};
     }
     // Road pieces of one tile, as degrees with their global tile-grid keys. Each line is cut at the tile edge, so
@@ -949,8 +957,9 @@ window.streetStream=(()=>{
                 let run=null;
                 const finish=()=>{if(run && run.keys.length>=2)out.push(run);run=null;};
                 const add=(x,y,key)=>{
-                    run??={props:p,keys:[],coords:[]};
+                    run??={props:p,keys:[],coords:[],at:[]};
                     if(run.keys.at(-1)===key)return;
+                    run.at.push(key[0]==="e"?null:[ox+x,oy+y]);
                     run.keys.push(key);run.coords.push([lon((ox+x)/e,tile.n),lat((oy+y)/e,tile.n)]);
                 };
                 const inside=q=>q.x>=0 && q.x<=e && q.y>=0 && q.y<=e;
@@ -1118,7 +1127,7 @@ window.streetStream=(()=>{
         }
         // Search uses the same disk budget as browsing. Do not send the search string.
         // `given`: the tiles to read (nearTiles), instead of the tiles of `bounds`.
-        async function search(bounds,theme,project,box,online,valid,accept,given){
+        async function search(bounds,theme,project,box,online,valid,accept,given,word=""){
             const token=generation,tiles=given||searchTiles(bounds,theme),missing=[];
             if(!tiles)return "Partial coverage";
             const summary=tiles.partial?"Sample of this area":"";
@@ -1126,7 +1135,7 @@ window.streetStream=(()=>{
 
             const live=()=>token===generation && valid();
             function decode(tile,bytes){
-                if(bytes.byteLength && live())accept(searchPoints(bytes,tile,theme,project,box));
+                if(bytes.byteLength && live())accept(searchPoints(bytes,tile,theme,project,box,word));
             }
             for(const tile of tiles){
                 if(!live())return;

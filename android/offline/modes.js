@@ -362,20 +362,46 @@ window.modeRouter = (() => {
     // they take at most 40 % longer and share less than 70 % of their length with every route already kept.
     // An avoid option is dropped (and the result says so) when no route exists with it.
     function routes(graph, mode, from, to, opts = {}, count = 3) {
-        let used = opts, best = route(graph, mode, from, to, used), relaxed = false;
+        let used = opts, best = opts.found || route(graph, mode, from, to, used), relaxed = false;
         if (!best && opts.avoid && Object.values(opts.avoid).some(Boolean)) { used = {...opts, avoid: null}; best = route(graph, mode, from, to, used); relaxed = !!best; }
         // A pin far from any road (a field, a parking lot): the route ends at the closest road, up to 2 km away.
         if (!best && used.limit === undefined) { used = {...used, limit: 2000}; best = route(graph, mode, from, to, used); }
         if (!best) return [];
         best.relaxed = relaxed;
+        best.used = used;
         const kept = [best], penalty = new Map();
         for (let tries = 0; kept.length < count && tries < count + 1; tries++) {
-            for (const r of kept) for (const part of r.parts) if (part.edge) penalty.set(part.edge, (penalty.get(part.edge) || 1) * 1.7);
-            const next = route(graph, mode, from, to, {...used, penalty});
-            if (!next || next.seconds > best.seconds * 1.4) continue;
-            const edges = new Set(next.parts.map(p => p.edge));
-            const distinct = kept.every(r => r.parts.reduce((m, p) => m + (edges.has(p.edge) ? p.length : 0), 0) < .7 * Math.min(next.metres, r.metres));
-            if (distinct) { next.relaxed = relaxed; kept.push(next); }
+            slower(kept, penalty);
+            keep(kept, route(graph, mode, from, to, {...used, penalty}));
+        }
+        return kept.sort((a, b) => a.seconds - b.seconds);
+    }
+    const slower = (kept, penalty) => { for (const r of kept) for (const part of r.parts) if (part.edge) penalty.set(part.edge, (penalty.get(part.edge) || 1) * 1.7); };
+    function keep(kept, next) {
+        const best = kept[0];
+        if (!next || next.seconds > best.seconds * 1.4) return;
+        const edges = new Set(next.parts.map(p => p.edge));
+        const distinct = kept.every(r => r.parts.reduce((m, p) => m + (edges.has(p.edge) ? p.length : 0), 0) < .7 * Math.min(next.metres, r.metres));
+        if (distinct) { next.relaxed = best.relaxed; kept.push(next); }
+    }
+    // The other routes for a route that routes() found and that is on the screen now: the same as routes() with a `count`
+    // of 3, without the first search again, and in parts of about 10 ms so that the map and the buttons go on.
+    // `live` ends it when the trip is not wanted any more. On a 74 km drive the other routes held the screen for seconds.
+    async function alternatives(graph, mode, from, to, first, live = () => true, count = 3) {
+        const kept = [first], penalty = new Map(), used = first.used || {}, clock = globalThis.performance || Date;
+        const [start, end] = ends(graph, mode, from, to, used.limit ?? (mode === "drive" ? 250 : 175));
+        for (let tries = 0; start && end && kept.length < count && tries < count + 1; tries++) {
+            slower(kept, penalty);
+            const work = searching(graph, mode, [start], end, {...used, penalty});
+            let step, since = clock.now();
+            while (!(step = work.next()).done) if (clock.now() - since > 10) {
+                await new Promise(done => setTimeout(done, 0));
+                if (!live()) return null;
+                since = clock.now();
+            }
+            keep(kept, step.value);
+            await new Promise(done => setTimeout(done, 0));
+            if (!live()) return null;
         }
         return kept.sort((a, b) => a.seconds - b.seconds);
     }
@@ -511,6 +537,11 @@ window.modeRouter = (() => {
     // at the mode's top speed (topSpeeds): it never overestimates, so the route is the same as Dijkstra's, but the
     // search visits only the nodes that can lead to a faster route. `opts.heuristic === false` runs plain Dijkstra.
     function search(graph, mode, starts, end, opts = {}) {
+        const work = searching(graph, mode, starts, end, opts);
+        for (;;) { const step = work.next(); if (step.done) return step.value; }
+    }
+    // The same search in parts of 400 ways, so a caller can give the screen its turn between them (alternatives).
+    function* searching(graph, mode, starts, end, opts = {}) {
         const out = directed(graph, mode);
         const factor = e => (opts.penalty?.get(e) || 1) * (mode === "bike" && !e.link ? bikeCost[e.cls] || 1 : 1);
         const speedOf = e => edgeSpeed(e, mode, opts) / 3.6;
@@ -569,7 +600,7 @@ window.modeRouter = (() => {
             const [f, cost, d] = pop();
             if (cost > costs[d.id]) continue;
             if (finish && f >= finish.cost) break;
-            visited++;
+            if (++visited % 400 === 0) yield;
             // Reaching the end edge: finish along it to the snapped point.
             if (d.to === (mEnd & 1 ? end.e.a : -1) || d.to === (mEnd & 2 ? end.e.b : -1)) {
                 const forward = d.to === end.e.a;
@@ -785,5 +816,5 @@ window.modeRouter = (() => {
         return {mode, line, metres, segments: mode === "drive" ? parts.filter(p => p.edge && p.length > 0).map(p => p.edge) : [], seconds, freeSeconds: free, traffic, parts, via, tolls: parts.some(p => p.toll), unpaved: parts.some(p => p.unpaved),
             highways: parts.some(p => p.highway), steps, startGap: start.gap, endGap: end.gap, incomplete: false};
     }
-    return {laneList, build, route, routes, times, frontier, access, speed, junction, carSpeeds, bikeSpeeds, topSpeeds, generic};
+    return {laneList, build, route, routes, alternatives, times, frontier, access, speed, junction, carSpeeds, bikeSpeeds, topSpeeds, generic};
 })();

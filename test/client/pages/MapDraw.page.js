@@ -56,6 +56,11 @@ test("The tile order: the device, then the network when allowed, then the downlo
 test("Shapes are cut at the tile edge and lines come back in parts",()=>{
     assert.deepEqual(mapTiles.clipLine([[-1000,10],[2000,10],[9000,10]])[0].map(p=>p[0]),[-128,2000,4224]);
     assert.equal(mapTiles.clipLine([[-1000,-1000],[-900,-900]]).length,0);
+    // "Not downloaded here" is about the tiles on the screen, not about each tile that was ever missing.
+    const z14=(la,lo)=>"14/"+Math.floor((lo+180)/360*16384)+"/"+Math.floor((1-Math.asinh(Math.tan(la*Math.PI/180))/Math.PI)*8192),gone=new Set([z14(40.7912,-111.8885)]);
+    assert.ok(mapTiles.holeAt(gone,16.4,[[40.7,-111.9],[40.7912,-111.8885]]));
+    assert.ok(!mapTiles.holeAt(gone,16.4,[[40.7,-111.9]]),"a missing tile beside the screen");
+    assert.ok(!mapTiles.holeAt(gone,12.4,[[40.7912,-111.8885]]),"a missing tile of another zoom");
     assert.ok(mapTiles.clipRing([[-500,-500],[9000,-500],[9000,9000],[-500,9000]]).every(([x,y])=>x>=-128 && x<=4224 && y>=-128 && y<=4224));
 });
 test("Every look has roads, names and the route above the ground; satellite and terrain add their own layer",()=>{

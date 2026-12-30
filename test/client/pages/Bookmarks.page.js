@@ -133,3 +133,12 @@ test("Deleting a list deletes its bookmarks; with no list left an empty Saved co
     assert.throws(()=>bookmarkLists.create(s,"saved"));
     assert.throws(()=>bookmarkLists.create(s,"  "));
 });
+test("The same place from another map source, 90 m away, is one bookmark; two shops of one name in town are two",()=>{
+    const s=bookmarkLists.migrate && JSON.parse(JSON.stringify(bookmarkLists.load())),id=s.lists[0].id;s.marks=[];
+    bookmarkLists.add(s,id,{name:"River Zoo",kind:"Zoo",lat:LAT,lon:LON});
+    bookmarkLists.add(s,id,{name:"River Zoo",kind:"Zoo",lat:LAT+.0008,lon:LON});
+    assert.equal(s.marks.length,1);
+    assert.ok(bookmarkLists.at(s,LAT+.0008,LON,"River Zoo") && !bookmarkLists.at(s,LAT+.0008,LON,"Other"));
+    bookmarkLists.add(s,id,{name:"River Zoo",kind:"Zoo",lat:LAT+.01,lon:LON});
+    assert.equal(s.marks.length,2);
+});
