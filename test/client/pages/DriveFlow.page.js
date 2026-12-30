@@ -93,6 +93,13 @@ test("Start: the turn, the speed and the arrival show; cues come 4-30 s before t
         let t=0;
         for(;t<Math.ceil(turnAt)+5;t++)fix(LAT,LON+(15*t)/111320,15,90,t0+t*1000);
         assert.ok(/^\d+$/.test(get(".speedo .speed b").textContent) && get(".speedo").textContent.includes("km/h"),get(".speedo").textContent);
+        // No position any more: no old speed, and the banner says why. The next position brings it back.
+        window.mapGpsLost=1;
+        await waitFor(()=>/GPS signal lost/.test(get(".nav-banner").textContent));
+        delete window.mapGpsLost;
+        assert.equal(get(".speedo .speed b").textContent,"--");
+        fix(LAT,LON+(15*t)/111320,15,90,t0+t*1000);
+        assert.ok(!/GPS signal lost/.test(get(".nav-banner").textContent) && /^\d+$/.test(get(".speedo .speed b").textContent));
         const cues=logs.filter(e=>e.type==="cue");
         const first=cues.find(c=>c.kind==="first"),now=cues.find(c=>c.kind==="now");
         assert.ok(first && /^In \d+ meters, turn right onto Avenue 2\.$/.test(first.text),JSON.stringify(cues));

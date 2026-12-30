@@ -61,13 +61,17 @@ test("Two turns 150 m apart are said together, and an exit off a highway gets an
     const early=c2.find(c=>c.kind==="early");
     assert.ok(early && /^In (2|1\.5) kilometers, take the exit/.test(early.text),JSON.stringify(c2.map(c=>c.text)));
 });
-test("Up to three routes, avoid options, a reroute in the car's direction and drive times to many places",()=>{
+test("Up to three routes, avoid options, a reroute in the car's direction and drive times to many places",async()=>{
     const {graph,d}=grid();
     const from=at(P(0,0)),to=at(P(4*d,4*d));
     const all=modeRouter.routes(graph,"drive",from,to,{},3);
     assert.ok(all.length>=2,"alternatives: "+all.length);
     assert.ok(all.every((r,i)=>!i || r.seconds>=all[0].seconds),"sorted");
     assert.ok(all[0].via,"via");
+    // The other routes found in parts, beside the map, are the same ones; a trip that is over ends the search.
+    const one=modeRouter.routes(graph,"drive",from,to,{},1)[0],later=await modeRouter.alternatives(graph,"drive",from,to,one);
+    assert.deepEqual(later.map(r=>Math.round(r.seconds)),all.map(r=>Math.round(r.seconds)));
+    assert.equal(await modeRouter.alternatives(graph,"drive",from,to,one,()=>false),null);
     // Highways: the grid has none, so avoiding them keeps the same route.
     const avoid=modeRouter.routes(graph,"drive",from,to,{avoid:{highways:true,tolls:true,unpaved:true}},1)[0];
     assert.ok(avoid && !avoid.relaxed);

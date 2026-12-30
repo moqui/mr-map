@@ -1483,7 +1483,7 @@
                 const built=(card && await Promise.race([limit,card]).catch(()=>null)) || await Promise.race([limit,streetStream.trip(ends,{project,degrees,read,online:streaming && !!read,limit:8000,car:true,guide:gl?(z,x,y)=>gl.tiles.load(z,x,y):null})]).finally(()=>clearTimeout(wait));
                 if(trip!==t)return;
                 console.info("MRMAP "+JSON.stringify({type:"trip-tiles",tiles:built.tiles,full:built.full,main:built.main,fast:built.fast,rounds:built.rounds,fetched:built.fetched,missing:built.missing}));
-                t.graph=built.graph||modeRouter.build(built.pieces,project);
+                t.graph=built.graph||modeRouter.build(built.pieces,project);t.ready=built.route && {for:ends.join("|"),route:built.route};
                 t.missing=built.missing;
                 const traffic=window.discovery?.provider(localStorage.getItem("map.speedProvider"));
                 t.trafficNote=!streaming?"Offline":!traffic?"Traffic service not configured":"Checking traffic";
@@ -1517,13 +1517,18 @@
                 const opts=m==="drive"?{avoid:t.options,traffic:road.speeds}:{};
                 if(m==="drive" && ends.length===2){
                     // The fastest route at once; the other routes a moment later, on the same sheet.
-                    const g=t.graph,find=count=>modeRouter.routes(g,"drive",project(...ends[0]),project(...ends[1]),opts,count);
-                    t.alternatives=find(1);
+                    const g=t.graph;
+                    t.alternatives=modeRouter.routes(g,"drive",project(...ends[0]),project(...ends[1]),
+                        // The tile choice already found this route, when no option or traffic changes it.
+                        t.ready?.for===ends.join("|") && !opts.traffic?.size && !Object.values(t.options||{}).some(Boolean)?{...opts,found:t.ready.route}:opts,1);
                     t.choice=0;
                     const first=t.routes.drive=t.alternatives[0]||null;
-                    if(first)setTimeout(()=>{
-                        if(trip!==t || tracking || t.graph!==g || t.routes.drive!==first)return;
-                        t.alternatives=[first,...find(3).slice(1)];
+                    if(first)setTimeout(async()=>{
+                        const live=()=>trip===t && !tracking && t.graph===g && t.routes.drive===first;
+                        if(!live())return;
+                        const all=await modeRouter.alternatives(g,"drive",project(...ends[0]),project(...ends[1]),first,live);
+                        if(!all || !live())return;
+                        t.alternatives=[first,...all.filter(r=>r!==first)];
                         if(t.alternatives.length>1 && t.mode==="drive" && itinerary===first && $(".trip")){tripSheet();fitLine([...first.line]);}
                     },120);
                     t.state.drive=t.routes.drive?"":t.missing?"Streets not on this device":"No route";
@@ -2035,6 +2040,8 @@ let top=$(".step-banner");
     function driveTick(frame=false){
         if(!drive || !itinerary)return;
         const now=Date.now();
+        // No position for 10 seconds (a tunnel, a car park): say so, and show no old speed.
+        if(!drive.lost && drive.fixAt && now-drive.gotAt>(window.mapGpsLost||10000)){drive.lost=true;drive.speed=0;drive.shownSpeed=undefined;driveView();}
         if(gl && !frame && !document.hidden){if(drive.plan)driveCues(drive.plan.tick(now));return;}
         if(!frame && drive.plan)driveCues(drive.plan.tick(now));
         const on=drive.misses===0 && drive.fixAt;
@@ -2174,7 +2181,7 @@ let top=$(".step-banner");
         v??=0;lastSpeed=v;
         drive.speed=v;if(h!==null && v>1.5)drive.heading=h;
         window.mapTimeline?.add(latitude,longitude,{accuracy,mode:"drive"});
-        drive.point=p;drive.fixAt=now;gps=p;fixTime=Date.now();
+        drive.point=p;drive.fixAt=now;gps=p;fixTime=drive.gotAt=Date.now();drive.lost=false;
         const r=itinerary,{gap,at}=alongRoute(r,p,drive.along,Math.max(200,v*12+60));
         // Off the route: far from it, or going another way than the route (a ramp leaves at a small angle, so a car
         // 15 m off the line that heads 20° away from it has left).
@@ -2363,7 +2370,8 @@ let top=$(".step-banner");
             escape(reportName(ahead)+(dangerZone(ahead.type)?"":" reported")+" · "+metres(Math.max(0,Math.round((ahead.along-along)/10)*10)))+'</span></div>':"";
         banner.innerHTML=(st?'<span class="icon turn">'+turnIcon(st)+'</span><div><b>'+escape(metres(Math.round(toTurn/10)*10))+'</b><span>'+escape(name(st))+'</span>'+lanes+'</div>'+
             (next?'<small>Then <span class="icon">'+turnIcon(next)+'</span></small>':""):
-            '<span class="icon turn">navigation</span><div><b>'+escape(cueText||"Follow the route")+'</b></div>')+camera+warned;
+            '<span class="icon turn">navigation</span><div><b>'+escape(cueText||"Follow the route")+'</b></div>')+camera+warned+
+            (drive.lost?'<div class="camera-ahead lost" role="alert">'+icon("location_off")+'<span>GPS signal lost</span></div>':"");
         let rail=$(".drive-rail");
         if(!rail){rail=document.createElement("aside");rail.className="drive-rail";field.append(rail);}
         // Search, sound and report on the side (Google Maps); Recenter only after the map was moved.
@@ -2380,8 +2388,8 @@ let top=$(".step-banner");
         r.mph??=(r.parts||[]).some(p=>p.limit?.unit==="mph");
         const part=driveGuide.partAt(r,along),limit=part?.limit,mph=r.mph,k=mph?2.23694:3.6;
         drive.shownSpeed=drive.shownSpeed===undefined?drive.speed:drive.shownSpeed*.6+drive.speed*.4;
-        const now=Math.round(drive.shownSpeed*k),over=limit && limit.unit===(mph?"mph":"km/h") && now>limit.value+(mph?2:3);
-        speedo.innerHTML='<div class="speed'+(over?" over":"")+'"><b>'+(drive.fixAt?now:"--")+'</b><small>'+(mph?"mph":"km/h")+'</small></div>'+
+        const now=Math.round(drive.shownSpeed*k),over=!drive.lost && limit && limit.unit===(mph?"mph":"km/h") && now>limit.value+(mph?2:3);
+        speedo.innerHTML='<div class="speed'+(over?" over":"")+'"><b>'+(drive.fixAt && !drive.lost?now:"--")+'</b><small>'+(mph?"mph":"km/h")+'</small></div>'+
             (limit?'<div class="limit'+(limit.unit==="mph"?" us":"")+'" aria-label="Speed limit">'+(limit.unit==="mph"?"<small>SPEED<br>LIMIT</small>":"")+'<b>'+limit.value+'</b></div>':"");
         const offer=drive.offer?'<div class="offer">'+icon("bolt")+'<span>Faster route · saves '+escape(duration(drive.offer.saves))+'</span>'+
             button("take-faster","check","Take it","primary")+button("skip-faster","close","No thanks")+'</div>':"";
@@ -3435,7 +3443,10 @@ let top=$(".step-banner");
         locationOverview.load().then(()=>{
             if(!towns.isConnected)return;
             const [la,lo]=degrees(gps||center);
-            const found=locationOverview.cities(text).filter(c=>fold(c.name).startsWith(q)).sort((a,b)=>Math.hypot(a.lat-la,a.lon-lo)-Math.hypot(b.lat-la,b.lon-lo)).filter((c,i,a)=>a.findIndex(x=>x.name===c.name)===i).slice(0,2);
+            const found=locationOverview.cities(text).filter(c=>fold(c.name).startsWith(q)).sort((a,b)=>Math.hypot(a.lat-la,a.lon-lo)-Math.hypot(b.lat-la,b.lon-lo))
+                // One row for one town: the list can have it as "UT" and as "Utah", and it can be a recent place above.
+                .filter((c,i,a)=>{const name=x=>fold(x.name.split(", ")[0]),same=x=>name(x)===name(c) && Math.hypot(x.lat-c.lat,x.lon-c.lon)<.2;
+                    return a.findIndex(same)===i && !recentPlaces().slice(0,40).some(p=>fold(p.name)===name(c) && starts(p.name) && distance(asPlace(p).point,project(c.lat,c.lon))<20000);}).slice(0,2);
             for(const c of found){const [name,...rest]=c.name.split(", ");const row=sectionRow(name,rest.join(", "),()=>{$("input").value=name;$("input").blur();showCity(c);});if(gl){row.className="item line";row.innerHTML='<span class="disc">'+icon("location_city")+"</span>"+row.innerHTML.replace(/^<span class="icon[^>]*>[^<]*<\/span>/,"");}else row.querySelector(".icon").textContent="location_city";towns.append(row);}
         }).catch(()=>{});
     }
