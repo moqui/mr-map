@@ -4184,26 +4184,29 @@ let top=$(".step-banner");
             const ear=box.querySelector("button");ear.innerHTML=icon("mic");ear.setAttribute("aria-label","Stop listening");delete ear.dataset.act;ear.dataset.act="hear-stop";}
         box.querySelector("b").textContent=title;box.querySelector("small").textContent=hint;box.classList.toggle("on",title!=="Getting ready…");
     }
+    const spoken=text=>(text||"").trim().replace(/^(find|search for)\s+/i,"").replace(/[.?!]+$/,"").trim();
     async function listen(){
         if(recorder) {stopVoice();toast("Voice search stopped");return;}
         const bridge=window.localVoice, id=++voiceSeq;
+        let words="";
         if(!bridge) return toast("Voice search requires Android WebView. Type a place instead.");
         recorder={pending:true,stop(){bridge.onmessage=null;bridge.postMessage("cancel:"+id);}};
         bridge.onmessage=event=>{
             const {id:request,state,text}=JSON.parse(event.data);
             if(id!==voiceSeq || request!==id)return;
             if(state==="listening"){recorder.pending=false;return hearing("Listening…","Say a place, a street address or a kind of place");}
-            if(state==="partial")return hearing(text,"Pause to search");
+            if(state==="partial"){words=text;return hearing(text,"Pause to search");}
             stopVoice();
             if(state==="cancelled")return;
             if(state==="preparing")return toast("Voice search downloads automatically on unmetered Wi-Fi. Type a place for now.");
             if(state==="denied")return toast("Allow microphone access in Android app settings to search by voice.");
             if(state==="busy" || state==="microphone")return toast("Microphone unavailable. Try again.");
-            const query=(text||"").trim().replace(/^(find|search for)\s+/i,"").replace(/[.?!]+$/,"").trim();
+            const query=spoken(text);
             if(state!=="done" || !query)return toast(state==="done"?"Did not hear a place. Try again or type it.":"Voice search failed. Try again or type a place.");
             search(query,true,true);
         };
-        speech=setTimeout(()=>{stopVoice();toast("Voice search timed out. Try again.");},45000);
+        // At the limit, the words heard so far are the search.
+        speech=setTimeout(()=>{stopVoice();if(spoken(words))search(spoken(words),true,true);else toast("Voice search timed out. Try again.");},window.mapVoiceLimit||45000);
         $('[data-act="mic"] .icon').textContent="stop_circle";
         $('[data-act="mic"]').setAttribute("aria-label","Cancel voice search");
         hearing("Getting ready…","Voice search runs on this phone");

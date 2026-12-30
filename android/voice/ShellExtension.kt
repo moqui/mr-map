@@ -149,10 +149,12 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
 
     override fun onStop(owner: LifecycleOwner) {
         current?.let { complete(it, "cancelled") }
+        worker.execute { listener?.release(); listener = null }
     }
     override fun onDestroy(owner: LifecycleOwner) {
         TransferControl.listener=null
         GuideControl.listener=null
+        worker.execute { listener?.release(); listener = null }
         worker.shutdown()
         directions.execute { synthesizer?.release() }
         directions.shutdown()
@@ -190,44 +192,45 @@ internal class ShellExtension(private val activity: MainActivity) : DefaultLifec
         } finally { frames.offer(FloatArray(0)) }
     }
 
+    private var listener: OnlineRecognizer? = null   // used only on `worker`
+
     private fun recognize(request: Request) {
         if (current !== request) return
         val frames = LinkedBlockingQueue<FloatArray>()
         val recorder = thread(name = "Voice capture") { capture(request, frames) }
         try {
-            val recognizer = OnlineRecognizer(null, OnlineRecognizerConfig(
+            // the model stays loaded while the app is open: the next voice search starts at once
+            val recognizer = listener ?: OnlineRecognizer(null, OnlineRecognizerConfig(
                 modelConfig = OnlineModelConfig(
                     transducer = OnlineTransducerModelConfig(encoder = ModelJob.path("voice/encoder.int8.onnx"),
                         decoder = ModelJob.path("voice/decoder.int8.onnx"), joiner = ModelJob.path("voice/joiner.int8.onnx")),
                     tokens = ModelJob.tokens(activity),
-                    numThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)), enableEndpoint = true))
+                    numThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)), enableEndpoint = true)).also { listener = it }
+            val stream = recognizer.createStream()
             try {
-                val stream = recognizer.createStream()
-                try {
-                    var text = ""
-                    var heard = 0
-                    // the model loses a word at the very start of its sound: "Fifty West Broadway" became "West Broadway"
-                    stream.acceptWaveform(FloatArray(8000), 16000)
-                    while (current === request) {
-                        val frame = frames.take()
-                        if (frame.isEmpty()) {
-                            stream.acceptWaveform(FloatArray(19200), 16000)
-                            stream.inputFinished()
-                        } else stream.acceptWaveform(frame, 16000)
-                        while (current === request && recognizer.isReady(stream)) recognizer.decode(stream)
-                        val next = recognizer.getResult(stream).text.trim()
-                        if (next.isNotBlank() && text != next) {
-                            text = next
-                            main.post { if (current === request) request.send("partial", next) }
-                        }
-                        if (frame.isEmpty()) break
-                        heard += frame.size
-                        // a pause after the words ends it; so do 8 seconds with no words
-                        if (if (text.isEmpty()) heard >= 128000 else recognizer.isEndpoint(stream)) request.recording = false
+                var text = ""
+                var heard = 0
+                // the model loses a word at the very start of its sound: "Fifty West Broadway" became "West Broadway"
+                stream.acceptWaveform(FloatArray(8000), 16000)
+                while (current === request) {
+                    val frame = frames.take()
+                    if (frame.isEmpty()) {
+                        stream.acceptWaveform(FloatArray(19200), 16000)
+                        stream.inputFinished()
+                    } else stream.acceptWaveform(frame, 16000)
+                    while (current === request && recognizer.isReady(stream)) recognizer.decode(stream)
+                    val next = recognizer.getResult(stream).text.trim()
+                    if (next.isNotBlank() && text != next) {
+                        text = next
+                        main.post { if (current === request) request.send("partial", next) }
                     }
-                    main.post { complete(request, "done", text) }
-                } finally { stream.release() }
-            } finally { recognizer.release() }
+                    if (frame.isEmpty()) break
+                    heard += frame.size
+                    // a pause after the words ends it; so do 8 seconds with no words
+                    if (if (text.isEmpty()) heard >= 128000 else recognizer.isEndpoint(stream)) request.recording = false
+                }
+                main.post { complete(request, "done", text) }
+            } finally { stream.release() }
         } catch (_: Exception) {
             main.post { complete(request, "failed") }
         } catch (_: LinkageError) {
