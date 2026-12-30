@@ -51,3 +51,4 @@ A phase stops when one of these is true:
 | Phase | Round | Release | Rows pass / possible | Not possible | Worst open row |
 |---|---|---|---|---|---|
 | 1 Google Maps | 1 | v0.1.50 (scored: v0.1.49) | 0 / 65 | none | S8: Park City is not found |
+| 1 Google Maps | 2 | v0.1.51 (scored: v0.1.50) | 20 / 65 | none | G1: a lane panel shows at a junction where the lanes do not turn |
