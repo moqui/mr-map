@@ -357,5 +357,10 @@ window.mapTiles = (() => {
         }
         return {load, missing, names, warm};
     }
-    return {create, encode, overture, local, clipLine, clipRing, classOf, LAND};
+    // Is one of these points ([lat, lon]) in a missing tile of this zoom?
+    function holeAt(missing, zoom, points) {
+        const z = Math.max(0, Math.min(14, Math.floor(zoom))), n = 2 ** z;
+        return points.some(([la, lo]) => missing.has(z + "/" + (Math.floor(tileX(lo, n)) + n) % n + "/" + Math.floor(tileY(la, n))));
+    }
+    return {create, encode, overture, local, clipLine, clipRing, classOf, holeAt, LAND};
 })();

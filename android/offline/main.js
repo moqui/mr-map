@@ -408,7 +408,7 @@
         const top=$(".north");
         if(top){top.hidden=Math.abs(bearing)<.02 && pitch<1 || driving();top.style.setProperty("--turn",(-bearing*180/Math.PI).toFixed(1)+"deg");}
         const state=$(".tile-state");
-        if(state){state.textContent=gl.tiles.missing.size && !(streaming && navigator.onLine!==false)?"Not downloaded here":"";state.hidden=!state.textContent;}
+        if(state){state.textContent=!(streaming && navigator.onLine!==false) && gl.hole()?"Not downloaded here":"";state.hidden=!state.textContent;}
         rulerDraw();
         $(".credit").textContent=(gl.look.type==="satellite"?"USGS · Sentinel-2 cloudless by EOX · ":gl.look.type==="terrain"?"Terrain Tiles · ":"")+"© OpenMapTiles © OpenStreetMap · Overture";
     }
